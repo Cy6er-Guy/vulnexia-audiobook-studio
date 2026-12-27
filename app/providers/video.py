@@ -1,0 +1,75 @@
+"""Frame-aligned per-scene rendering, cached clips, two-pass loudness, chapters and SRT."""
+import json
+import math
+import os
+import re
+import textwrap
+import wave
+from pathlib import Path
+from .common import ffmpeg, run, key, atomic_text
+from .tts import duration
+from .. import config
+
+def timestamp(seconds, srt=False):
+    ms=round(seconds*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
+    return f"{h:02}:{m:02}:{s:02}"+(f",{ms:03}" if srt else "")
+
+def make_clip(audio,image,folder):
+    fps=config.FPS; frames=max(1,math.ceil(duration(audio)*fps))
+    tag=key("clip-v3",audio.name,image.name,config.WIDTH,config.HEIGHT,fps)
+    clip=folder/f"{tag}.mp4"
+    if not clip.exists():
+        tmp=folder/f"{tag}.tmp.mp4"
+        # Separate audio avoids accumulating AAC encoder delay per scene.
+        vf=(f"scale=2560:1440:force_original_aspect_ratio=increase,crop=2560:1440,"
+            f"zoompan=z='1+0.07*on/{max(1,frames-1)}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={config.WIDTH}x{config.HEIGHT}:fps={fps},"
+            f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(.25,frames/fps-.25):.4f}:d=0.25,format=yuv420p")
+        try:
+            ffmpeg("-i",image,"-vf",vf,"-frames:v",str(frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20","-threads",str(config.THREADS),tmp)
+            os.replace(tmp,clip)
+        finally: tmp.unlink(missing_ok=True)
+    return clip,frames
+
+def meta_escape(s):
+    return str(s).replace("\\","\\\\").replace("=","\\=").replace(";","\\;").replace("#","\\#").replace("\n"," ").replace("\r"," ")
+
+class VideoProvider:
+    def render(self,project,entries,folder,progress=lambda i:None):
+        folder.mkdir(parents=True,exist_ok=True)
+        clips=[]; cues=[]; chapters=[]; cursor=0
+        combined=folder/"combined.tmp.wav"; concat=folder/"concat.tmp.txt"; metadata=folder/"chapters.tmp.ffmeta"
+        final=folder/"video.mp4"; temporary=folder/"video.tmp.mp4"
+        try:
+            with wave.open(str(combined),"wb") as w:
+                w.setparams((1,2,48000,0,"NONE","not compressed"))
+                for i,(scene,audio,image,scene_cues) in enumerate(entries):
+                    clip,frames=make_clip(audio,image,folder); clips.append(clip)
+                    samples=round(frames/config.FPS*48000)
+                    with wave.open(str(audio),"rb") as a: raw=a.readframes(a.getnframes())
+                    w.writeframes(raw+b"\0\0"*max(0,samples-len(raw)//2))
+                    start=cursor/48000; cursor+=samples; end=cursor/48000
+                    cues.extend(dict(text=c["text"],start=start+c["start"],end=start+c["end"]) for c in scene_cues)
+                    chapters.append({"title":f"Scène {scene['id']} – {scene['speaker']}","start":start,"end":end})
+                    progress(i+1)
+            concat.write_text("".join(f"file '{p.name}'\n" for p in clips))
+            metadata.write_text(";FFMETADATA1\n"+"title="+meta_escape(project["title"])+"\n"+"".join(
+                f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(c['start']*1000)}\nEND={round(c['end']*1000)}\ntitle={meta_escape(c['title'])}\n" for c in chapters))
+            target=float(os.getenv("LOUDNESS_LUFS","-16"))
+            baseline=f"loudnorm=I={target}:TP=-1.5:LRA=11"
+            measure=run(["ffmpeg","-hide_banner","-nostdin","-i",combined,"-af",baseline+":print_format=json","-f","null","-"],timeout=config.JOB_TIMEOUT)
+            report=json.loads(re.findall(r'\{[^{}]+\}',measure.stderr.decode())[-1])
+            af=baseline
+            if all(math.isfinite(float(report[k])) for k in ("input_i","input_tp","input_lra","input_thresh","target_offset")):
+                af+=f":measured_I={report['input_i']}:measured_TP={report['input_tp']}:measured_LRA={report['input_lra']}:measured_thresh={report['input_thresh']}:offset={report['target_offset']}:linear=true"
+            run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-f","concat","-safe","1","-i",concat,"-i",combined,"-i",metadata,
+                 "-map","0:v:0","-map","1:a:0","-map_metadata","2","-map_chapters","2","-c:v","copy","-af",af,"-ar","48000","-ac","2","-c:a","aac","-b:a","192k","-movflags","+faststart",temporary],timeout=config.JOB_TIMEOUT)
+            srt="\n".join(f"{i}\n{timestamp(c['start'],True)} --> {timestamp(c['end'],True)}\n{chr(10).join(textwrap.wrap(c['text'],width=44))}\n" for i,c in enumerate(cues,1))
+            atomic_text(folder/"subtitles.srt",srt)
+            chapter_text="\n".join(f"{timestamp(c['start'])} {c['title']}" for c in chapters)
+            atomic_text(folder/"chapters.txt",chapter_text+"\n")
+            atomic_text(folder/"chapters.ffmeta",metadata.read_text())
+            atomic_text(folder/"metadata.json",json.dumps({"title":project["title"],"description":project["title"]+"\n\n"+chapter_text,"chapters":chapters,"duration_seconds":cursor/48000,"loudness_target":target},ensure_ascii=False,indent=2))
+            os.replace(temporary,final)
+        finally:
+            for p in (combined,concat,metadata,temporary): p.unlink(missing_ok=True)
+        return final
