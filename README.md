@@ -125,7 +125,7 @@ docker compose run --rm --no-deps web python -m unittest discover -s tests -p 't
 python tests/e2e.py
 ```
 
-Le test média local utilise Flite pour produire une vraie parole de test et vérifie format, AAC, durée, chapitres et SRT. Le test HTTP vérifie la file d'attente et Piper réel si configuré par défaut. GitHub Actions démarre Compose avec eSpeak (sans téléchargement de modèle vocal à l'exécution) et lance le test HTTP.
+Le test média local utilise Flite pour produire une vraie parole de test et vérifie format, AAC, durée, chapitres et SRT. Le test HTTP vérifie la file d'attente et Piper réel si configuré par défaut. GitHub Actions exécute deux variantes Compose : eSpeak (sans téléchargement de modèle vocal à l'exécution) et Piper (téléchargement des voix), puis lance le test HTTP dans chacune.
 
 ## Licences, confidentialité, droits
 
