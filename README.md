@@ -67,7 +67,7 @@ docker-compose.yml
 
 ### Voix et émotions
 
-Piper 1.9.0 utilise ONNX Runtime CPU. Français SIWIS, anglais Lessac. Au premier démarrage le worker télécharge les modèles si absents. Préinstaller les fichiers .onnx et .onnx.json dans le volume voices si le serveur est hors ligne. Pour l'arabe, eSpeak NG est le repli si PIPER_VOICE_AR n'est pas renseigné ; sa voix est robotique. Une deuxième voix Piper par langue est configurable avec PIPER_CHARACTER_FR/EN/AR. Aucun clonage vocal.
+Piper 1.9.0 utilise ONNX Runtime CPU. Français SIWIS, anglais LJ Speech. Au premier démarrage le worker télécharge les modèles si absents. Préinstaller les fichiers .onnx et .onnx.json dans le volume voices si le serveur est hors ligne. Pour l'arabe, eSpeak NG est le repli si PIPER_VOICE_AR n'est pas renseigné ; sa voix est robotique. Une deuxième voix Piper par langue est configurable avec PIPER_CHARACTER_FR/EN/AR. Aucun clonage vocal.
 
 Les sept émotions sont neutre, heureux, nerveux, triste, en_colere, tendu, sarcastique. Une modulation post-TTS agit sur la vitesse, le pitch (indépendamment du débit), l'EQ et les silences ; l'intensité interpole les réglages. Elle ne constitue pas un modèle émotionnel neuronal. Les répliques sont découpées en unités de 35 mots au maximum ; les timestamps proviennent de la durée réelle du PCM, pas d'un alignement phonème à phonème.
 
@@ -95,7 +95,7 @@ Ollama reçoit uniquement les passages et produit des annotations JSON validées
 
 ## Vidéo et synchronisation
 
-H.264, 1920×1080, 30 fps, yuv420p, AAC stéréo 48 kHz 192 kb/s, MP4 faststart. Ken Burns et fondus au noir brefs (pas de fondu croisé, pour conserver des durées exactes). Les clips sont encodés indépendamment ; audio PCM assemblé et complété à la frontière exacte de chaque frame. Loudnorm deux passes, cible -16 LUFS par défaut (modifier LOUDNESS_LUFS=-14 si souhaité), true peak -1.5 dBTP. SRT externe, timestamps mesurés par réplique. Chapitres MP4 intégrés et texte YouTube exporté. YouTube exige notamment des chapitres suffisamment longs : fusionner les très courts chapitres si nécessaire. Aucun ajout de musique ni de publication automatique.
+H.264, 1920×1080, 30 fps, yuv420p, AAC stéréo 48 kHz 192 kb/s, MP4 faststart. Ken Burns et fondus croisés visuels de 0,35 s au maximum entre illustrations (sans chevauchement audio, pour conserver les durées exactes). Les clips sont encodés indépendamment ; audio PCM assemblé et complété à la frontière exacte de chaque frame. Loudnorm deux passes, cible -16 LUFS par défaut (modifier LOUDNESS_LUFS=-14 si souhaité), true peak -1.5 dBTP. SRT externe, timestamps mesurés par réplique. Chapitres MP4 intégrés et texte YouTube exporté. YouTube exige notamment des chapitres suffisamment longs : fusionner les très courts chapitres si nécessaire. Aucun ajout de musique ni de publication automatique.
 
 ## Ressources et exploitation
 
@@ -129,6 +129,6 @@ Le test média local utilise Flite pour produire une vraie parole de test et vé
 
 ## Licences, confidentialité, droits
 
-Le code est GPL-3.0. Piper GPL-3.0, RQ BSD, Valkey BSD, Pillow HPND, FFmpeg selon configuration, eSpeak GPL. Les modèles et datasets ont des licences distinctes : vérifier les model cards et conserver les attributions (SIWIS dataset CC BY 4.0, [SIWIS model card](https://huggingface.co/rhasspy/piper-voices/blob/main/fr/fr_FR/siwis/medium/MODEL_CARD), [Lessac model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/lessac/medium/MODEL_CARD)). Ne pas utiliser de modèles avec des conditions incompatibles avec votre usage. Les livres, traductions, illustrations et voix doivent être autorisés pour la création et la publication. Le texte reste dans le volume local, transmis uniquement à l'Ollama configuré s'il est activé. Les projets sont accessibles à tout utilisateur autorisé du studio.
+Le code est GPL-3.0. Piper GPL-3.0, RQ BSD, Valkey BSD, Pillow HPND, FFmpeg selon configuration, eSpeak GPL. Les modèles et datasets ont des licences distinctes : vérifier les model cards et conserver les attributions (SIWIS dataset CC BY 4.0, LJ Speech dataset domaine public, [SIWIS model card](https://huggingface.co/rhasspy/piper-voices/blob/main/fr/fr_FR/siwis/medium/MODEL_CARD), [LJ Speech model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/medium/MODEL_CARD)). Ne pas utiliser de modèles avec des conditions incompatibles avec votre usage. Les livres, traductions, illustrations et voix doivent être autorisés pour la création et la publication. Le texte reste dans le volume local, transmis uniquement à l'Ollama configuré s'il est activé. Les projets sont accessibles à tout utilisateur autorisé du studio.
 
 Références : [Piper CPU CLI](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md), [RQ retries](https://python-rq.org/docs/exceptions/), [FFmpeg filters](https://ffmpeg.org/ffmpeg-filters.html).

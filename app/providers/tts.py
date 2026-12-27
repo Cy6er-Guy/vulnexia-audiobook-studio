@@ -19,7 +19,7 @@ class TTSProvider(ABC):
 
 class Piper(TTSProvider):
     def synthesize(self,text,language,speaker,emotion,output):
-        base={"fr":"fr_FR-siwis-medium","en":"en_US-lessac-medium"}
+        base={"fr":"fr_FR-siwis-medium","en":"en_US-ljspeech-medium"}
         model=os.getenv("PIPER_VOICE_"+language.upper(),base.get(language,""))
         # Optional character voice, selected only by administrator.
         if speaker!="narrateur":

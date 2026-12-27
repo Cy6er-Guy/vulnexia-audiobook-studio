@@ -14,18 +14,29 @@ def timestamp(seconds, srt=False):
     ms=round(seconds*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
     return f"{h:02}:{m:02}:{s:02}"+(f",{ms:03}" if srt else "")
 
-def make_clip(audio,image,folder):
+def make_clip(audio,image,folder,previous=None):
     fps=config.FPS; frames=max(1,math.ceil(duration(audio)*fps))
-    tag=key("clip-v3",audio.name,image.name,config.WIDTH,config.HEIGHT,fps)
+    tag=key("clip-v4",audio.name,image.name,previous.name if previous else "",config.WIDTH,config.HEIGHT,fps)
     clip=folder/f"{tag}.mp4"
     if not clip.exists():
         tmp=folder/f"{tag}.tmp.mp4"
         # Separate audio avoids accumulating AAC encoder delay per scene.
         vf=(f"scale=2560:1440:force_original_aspect_ratio=increase,crop=2560:1440,"
             f"zoompan=z='1+0.07*on/{max(1,frames-1)}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={config.WIDTH}x{config.HEIGHT}:fps={fps},"
-            f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(.25,frames/fps-.25):.4f}:d=0.25,format=yuv420p")
+            "format=yuv420p")
         try:
-            ffmpeg("-i",image,"-vf",vf,"-frames:v",str(frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20","-threads",str(config.THREADS),tmp)
+            args=["-frames:v",str(frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20","-threads",str(config.THREADS),tmp]
+            if previous:
+                # Cross-dissolve the previous illustration over the beginning of the next scene.
+                # No audio or timeline overlap; the incoming scene keeps its full frame count.
+                transition=min(.35,frames/fps/2)
+                graph=(f"[0:v]{vf}[current];"
+                       f"[1:v]scale={config.WIDTH}:{config.HEIGHT}:force_original_aspect_ratio=increase,crop={config.WIDTH}:{config.HEIGHT},"
+                       f"format=yuva420p,fade=t=out:st=0:d={transition:.4f}:alpha=1[prior];"
+                       "[current][prior]overlay=shortest=1,format=yuv420p[v]")
+                ffmpeg("-i",image,"-loop","1","-framerate",str(fps),"-i",previous,"-filter_complex_threads",str(config.THREADS),"-filter_complex",graph,"-map","[v]",*args)
+            else:
+                ffmpeg("-i",image,"-vf",vf+",fade=t=in:st=0:d=0.25",*args)
             os.replace(tmp,clip)
         finally: tmp.unlink(missing_ok=True)
     return clip,frames
@@ -36,14 +47,14 @@ def meta_escape(s):
 class VideoProvider:
     def render(self,project,entries,folder,progress=lambda i:None):
         folder.mkdir(parents=True,exist_ok=True)
-        clips=[]; cues=[]; chapters=[]; cursor=0
+        clips=[]; cues=[]; chapters=[]; cursor=0; previous=None
         combined=folder/"combined.tmp.wav"; concat=folder/"concat.tmp.txt"; metadata=folder/"chapters.tmp.ffmeta"
         final=folder/"video.mp4"; temporary=folder/"video.tmp.mp4"
         try:
             with wave.open(str(combined),"wb") as w:
                 w.setparams((1,2,48000,0,"NONE","not compressed"))
                 for i,(scene,audio,image,scene_cues) in enumerate(entries):
-                    clip,frames=make_clip(audio,image,folder); clips.append(clip)
+                    clip,frames=make_clip(audio,image,folder,previous); clips.append(clip); previous=image
                     samples=round(frames/config.FPS*48000)
                     with wave.open(str(audio),"rb") as a: raw=a.readframes(a.getnframes())
                     w.writeframes(raw+b"\0\0"*max(0,samples-len(raw)//2))
