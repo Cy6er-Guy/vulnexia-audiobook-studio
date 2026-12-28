@@ -34,7 +34,7 @@ flowchart LR
   API --> DB[(SQLite WAL)]
   API --> Q[(Valkey AOF / RQ)]
   Q --> W[Worker CPU]
-  W --> L[Rules / Ollama]
+  W --> L[Google AI CLI / Rules / Ollama]
   W --> T[Piper / eSpeak / command]
   W --> I[Procedural / Assets / command]
   T --> C[(Cache local)]
@@ -52,7 +52,7 @@ app/
   tasks.py                orchestration et progression
   imports.py              TXT/EPUB ordonné
   providers/
-    llm.py                découpage, règles, Ollama
+    llm.py                découpage, règles, Google AI CLI, Ollama
     tts.py                Piper, eSpeak, commande locale, modulation
     image.py              illustrations originales, assets, commande locale
     video.py              clips, sous-titres, loudnorm, MP4
@@ -67,11 +67,11 @@ docker-compose.yml
 
 ### Voix et émotions
 
-Piper 1.9.0 utilise ONNX Runtime CPU. Français SIWIS, anglais LJ Speech, arabe jordanien Kareem medium. Au premier démarrage le worker télécharge les modèles si absents. Préinstaller les fichiers .onnx et .onnx.json dans le volume voices si le serveur est hors ligne. La voix ar_JO-kareem-medium est installée automatiquement, même si PIPER_VOICE_AR n’est pas spécifiée ; aucune bascule silencieuse vers eSpeak en mode Piper. Une deuxième voix Piper par langue est configurable avec PIPER_CHARACTER_FR/EN/AR. Aucun clonage vocal.
+Piper 1.9.0 utilise ONNX Runtime CPU. Français SIWIS, anglais LJ Speech, arabe jordanien Kareem medium. Kareem medium est préinstallée au build Docker ; au premier démarrage le worker télécharge les autres modèles si absents et complète les anciens volumes. Préinstaller les fichiers .onnx et .onnx.json dans le volume voices si le serveur est hors ligne. La voix ar_JO-kareem-medium est installée automatiquement, même si PIPER_VOICE_AR n’est pas spécifiée ; aucune bascule silencieuse vers eSpeak en mode Piper. Une deuxième voix Piper par langue est configurable avec PIPER_CHARACTER_FR/EN/AR. Aucun clonage vocal.
 
 Le panneau **Catalogue de voix** charge l’index officiel [voices.json](https://huggingface.co/rhasspy/piper-voices/blob/main/voices.json), avec cache local de 24 h et repli hors ligne. Filtre langue, recherche, taille estimée, état installé, installation asynchrone RQ et suivi. Les modèles et fichiers de configuration sont téléchargés dans un répertoire temporaire, puis déplacés atomiquement dans /models. Aucun wget nécessaire. La file d’installation partage le worker : si un rendu est actif, attendre son tour. Chaque scène possède un menu des voix installées ; « Appliquer la voix au personnage » affecte toutes les scènes portant le même nom. La sélection individuelle peut ensuite être modifiée. Changer de voix ou de prosodie invalide le cache narration, changer d'ambiance ne le fait pas. Un ancien projet sans ces champs reste compatible. Vérifier la licence de chaque voix avant usage commercial.
 
-Les sept émotions sont neutre, heureux, nerveux, triste, en_colere, tendu, sarcastique. Une modulation post-TTS agit sur la vitesse, le pitch (indépendamment du débit), l'EQ et les silences ; l'intensité interpole les réglages. Les profils v3 séparent davantage les émotions (pitch jusqu’à ±4,5 demi-tons, vitesses 0,72–1,34 avant intensité, pauses jusqu’à 0,85 s, EQ présence jusqu’à +9 dB), avec une variation de contour par réplique. Les règles locales ajustent désormais l’intensité selon l’émotion, les répétitions, les termes emphatiques et la ponctuation. Un bouton « Recalibrer intensités » recalcule intensité et débit des scènes existantes sans changer leurs textes, voix ni émotions. Ce traitement reste une modulation post-TTS, pas un modèle neuronal émotionnel natif. Les répliques sont découpées en unités de 35 mots au maximum ; les timestamps proviennent de la durée réelle du PCM, pas d'un alignement phonème à phonème.
+Les sept émotions sont neutre, heureux, nerveux, triste, en_colere, tendu, sarcastique. Une modulation post-TTS agit sur la vitesse, le pitch (indépendamment du débit), l'EQ et les silences ; l'intensité interpole les réglages. Les profils demandés v4 utilisent un pitch jusqu’à ±3,5 demi-tons, des vitesses 0,80–1,28 avant intensité, des pauses jusqu’à 0,55 s et une EQ présence jusqu’à +7 dB, avec une variation de contour par réplique. Les règles locales ajustent désormais l’intensité selon l’émotion, les répétitions, les termes emphatiques et la ponctuation. Un bouton « Recalibrer intensités » recalcule intensité et débit des scènes existantes sans changer leurs textes, voix ni émotions. Ce traitement reste une modulation post-TTS, pas un modèle neuronal émotionnel natif. Les répliques sont découpées en unités de 35 mots au maximum ; les timestamps proviennent de la durée réelle du PCM, pas d'un alignement phonème à phonème.
 
 `TTS_PROVIDER=espeak` permet un mode rapide sans modèles, moins naturel. `TTS_PROVIDER=command` exécute un wrapper local administrateur : `TTS_COMMAND=/opt/tts-wrapper --text {text_file} --output {output} --emotion {emotion} --language {language} --speaker {speaker}`. Le wrapper doit écrire un WAV. Un moteur expressif CPU (Bark, StyleTTS2, XTTS si licence appropriée) peut être installé séparément ; aucune intégration native, aucun modèle lourd inclus. Ne pas utiliser XTTS pour une exploitation commerciale sans vérifier sa licence.
 
@@ -87,7 +87,7 @@ Ce wrapper est à installer et monter par l'administrateur (Compose override) ; 
 
 ### Ambiances sonores locales
 
-Huit ambiances non musicales : atmosphère de pièce, pluie, orage lointain, forêt nocturne, feu, vent du désert, souffle sombre, pas stylisés. « Automatique » choisit une ambiance selon le texte et l’émotion, « Silence volontaire » désactive le son. Gemini peut aussi décider d'un silence intentionnel. Les sons originaux sont générés localement à partir de bruit filtré (FFmpeg) et restent stylisés, pas des enregistrements réalistes. Les fichiers générés v3 résident dans /data/assets/ambience/.generated-v3 ; un WAV dans /data/assets/ambience portant le même nom est utilisé en priorité afin de préserver les fichiers personnels existants. Noms : room_tone.wav, rain.wav, thunder.wav, night_forest.wav, fireplace.wav, desert_wind.wav, suspense.wav, footsteps.wav. Remplacer par un fichier dûment licencié en PCM 16 bits mono 48 kHz, maximum 10 min. Les sons procéduraux originaux sont utilisables librement sous CC0 dans la mesure permise par la loi ; le code reste GPL-3.0.
+Huit ambiances non musicales : atmosphère de pièce, pluie, orage lointain, forêt nocturne, feu, vent du désert, souffle sombre, pas stylisés. « Automatique » choisit une ambiance selon le texte et l’émotion, « Silence volontaire » désactive le son. Google AI peut aussi décider d'un silence intentionnel. Les sons originaux sont générés localement à partir de bruit filtré (FFmpeg) et restent stylisés, pas des enregistrements réalistes. Les fichiers générés v3 résident dans /data/assets/ambience/.generated-v3 ; un WAV dans /data/assets/ambience portant le même nom est utilisé en priorité afin de préserver les fichiers personnels existants. Noms : room_tone.wav, rain.wav, thunder.wav, night_forest.wav, fireplace.wav, desert_wind.wav, suspense.wav, footsteps.wav. Remplacer par un fichier dûment licencié en PCM 16 bits mono 48 kHz, maximum 10 min. Les sons procéduraux originaux sont utilisables librement sous CC0 dans la mesure permise par la loi ; le code reste GPL-3.0.
 
 **Mix v3 :** le curseur 0–50 % représente un rapport RMS à la parole active (20 % ≈ −14 dB relatifs), non plus un gain arbitraire sur une piste souvent très faible. Les pistes sont calibrées, limitées en crête, bouclées, puis fondues entre scènes sans déplacer la narration. FFmpeg amix + limiteur combine les pistes avant normalisation LUFS. Un WAV d'ambiance silencieux déclenche une erreur explicite plutôt qu'un faux succès. Un aperçu « Voix + ambiance (30 s) » utilise le même mixer, disponible dès que la voix est générée. Le rapport audio_mix dans metadata.json indique la version du mix, les pistes utilisées et leurs niveaux RMS mesurés/calibrés par scène avant encodage.
 
@@ -103,17 +103,27 @@ docker compose exec ollama ollama pull qwen2.5:1.5b
 
 Ollama reçoit uniquement les passages et produit des annotations JSON validées ; le texte source n'est pas réécrit. GPU désactivé dans les requêtes. En cas d'erreur, les règles locales reprennent les annotations restantes. L'analyse heuristique est approximative ; relire les dialogues et émotions.
 
-### Directeur artistique Gemini (optionnel)
+### Directeur artistique Google AI Search CLI (sans clé API)
 
 ```dotenv
-LLM_PROVIDER=gemini
-GEMINI_API_KEY=votre_cle_google_ai_studio
-GEMINI_MODEL=gemini-2.5-flash
-GEMINI_MIN_INTERVAL=4
-GEMINI_MAX_REQUESTS=500
+LLM_PROVIDER=google_ai
+INSTALL_GOOGLE_AI=1
+GOOGLE_AI_TIMEOUT=150
+GOOGLE_AI_MIN_INTERVAL=5
+GOOGLE_AI_MAX_REQUESTS=100
 ```
 
-Ne pas mettre d'espace avant la clé réelle. Créer une clé dans [Google AI Studio](https://aistudio.google.com/apikey). Le worker appelle l’API officielle REST avec clé dans un en-tête, demande une réponse JSON structurée, conserve le texte original, tient compte du passage précédent et des voix déjà attribuées, sélectionne uniquement les voix installées, sept émotions, intensité, débit, prompt visuel anglais/français et ambiance. Les affectations restent cohérentes pour un nom de personnage identique. Les limites sont configurables (budget de requêtes par analyse, intervalle minimal, timeout) ; en cas d'erreur, absence de clé, quota, refus ou modèle indisponible, le reste de l'analyse utilise les règles locales. Le modèle 2.5 Flash peut ne pas être accessible aux nouveaux comptes ; modifier GEMINI_MODEL selon les modèles autorisés sur votre compte. Avec LLM_PROVIDER=auto (nouveau défaut), Gemini est sélectionné seulement si GEMINI_API_KEY est configurée ; sans clé, rules est utilisé. LLM_PROVIDER=rules désactive tout appel externe même si une clé existe. L’interface indique le provider demandé et la provenance réelle des annotations. Le niveau gratuit dépend du compte, du modèle et des quotas et n'est pas garanti ; ne pas activer de facturation si vous souhaitez éviter tout coût. Voir [tarification](https://ai.google.dev/gemini-api/docs/pricing) et conditions de traitement des données. **Le texte des passages et le contexte sont transmis à Google si Gemini est activé : ne pas envoyer de texte confidentiel sans autorisation.** Ollama et rules restent 100 % locaux.
+Le worker Docker installe Node.js 22, Camoufox/Firefox headless, Playwright et les dépendances Linux, puis télécharge [KevCui/google-ai-search-cli](https://github.com/KevCui/google-ai-search-cli/tree/28db72a9ea661fc09ebf4001894e9f602c6e60c6) à un commit précis, avec vérification SHA-256. Le script est accessible via /usr/local/bin/gai. Il n'est pas copié dans ce dépôt : aucune licence explicite n'a été trouvée dans le dépôt amont à ce commit ; vérifier les droits avant toute redistribution de l'image contenant ce script. Le projet VULNEXIA reste GPL-3.0. Pour un build entièrement local côté analyse, utiliser INSTALL_GOOGLE_AI=0 et LLM_PROVIDER=rules (ou ollama).
+
+Chaque scène est envoyée au CLI avec un contexte limité et les voix installées, sans clé ni compte configurés dans VULNEXIA. Le JSON extrait de la réponse texte est validé : personnage, voix installée, émotion, intensité, débit, prompt visuel anglais/français, ambiance et volume. Le texte de narration original n'est pas modifié. Les voix des personnages récurrents sont conservées. Timeout, intervalle minimal, budget de requêtes par projet et nettoyage du groupe de processus navigateur protègent le worker. À la première erreur (dont page de consentement, CAPTCHA, connexion requise, réponse partielle/invalide, budget atteint), les règles locales traitent cette scène et les suivantes, sans essayer de contourner le blocage. L'interface affiche la provenance réelle de chaque annotation et la progression.
+
+**Important :** ce CLI utilise une interface web tierce, non une API officielle stable. L'accès sans connexion, le format des réponses, la disponibilité, les limitations et les conditions du service peuvent évoluer ; le fonctionnement en ligne n'est pas garanti. Le service reste externe et propriétaire ; ni Google Search ni son modèle ne deviennent open-source par cette intégration. **Le texte de chaque passage et un contexte limité sont transmis à Google**, potentiellement dans l'URL de recherche. N'utiliser que des textes que vous êtes autorisé à transmettre. Pour la confidentialité ou un serveur hors ligne après installation, choisir rules ou Ollama. Les anciens LLM_PROVIDER=auto, gemini ou omniroute basculent sur rules ; choisir explicitement google_ai pour activer le réseau. Supprimer les anciennes variables de clés de .env.
+
+Test manuel, avec un passage fictif uniquement (nécessite Internet ; aucune connexion à Google exigée par le studio) :
+
+```bash
+docker compose exec worker python scripts/check_google_ai.py
+```
 
 Après modification des variables : `docker compose up -d --build --force-recreate`.
 
@@ -126,6 +136,7 @@ H.264, 1920×1080, 30 fps, yuv420p, AAC stéréo 48 kHz 192 kb/s, MP4 faststart.
 | Mode | CPU conseillé | RAM estimée |
 |---|---:|---:|
 | Heuristiques + Piper + illustrations | 4 vCPU | 4–6 Go |
+| Même pipeline + Google AI CLI (navigateur CPU) | 4 vCPU | 4–6 Go |
 | Même pipeline + Ollama 1.5B | 6–8 vCPU | 8–12 Go |
 | Diffusion CPU (wrapper externe) | 8+ vCPU | 16+ Go |
 
@@ -153,7 +164,7 @@ Le test média local utilise Flite pour produire une vraie parole de test et vé
 
 ## Licences, confidentialité, droits
 
-Le code est GPL-3.0. Piper GPL-3.0, RQ BSD, Valkey BSD, Pillow HPND, FFmpeg selon configuration, eSpeak GPL. Les modèles et datasets ont des licences distinctes : vérifier les model cards et conserver les attributions (SIWIS dataset CC BY 4.0, LJ Speech dataset domaine public, [SIWIS model card](https://huggingface.co/rhasspy/piper-voices/blob/main/fr/fr_FR/siwis/medium/MODEL_CARD), [LJ Speech model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/medium/MODEL_CARD)). Ne pas utiliser de modèles avec des conditions incompatibles avec votre usage. Les livres, traductions, illustrations et voix doivent être autorisés pour la création et la publication. Le texte reste dans le volume local avec rules ; transmis à Ollama ou à Google Gemini uniquement si le provider correspondant est activé. Les projets sont accessibles à tout utilisateur autorisé du studio.
+Le code est GPL-3.0. Piper GPL-3.0, RQ BSD, Valkey BSD, Pillow HPND, FFmpeg selon configuration, eSpeak GPL. Les modèles et datasets ont des licences distinctes : vérifier les model cards et conserver les attributions (SIWIS dataset CC BY 4.0, LJ Speech dataset domaine public, [SIWIS model card](https://huggingface.co/rhasspy/piper-voices/blob/main/fr/fr_FR/siwis/medium/MODEL_CARD), [LJ Speech model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/medium/MODEL_CARD)). Ne pas utiliser de modèles avec des conditions incompatibles avec votre usage. Les livres, traductions, illustrations et voix doivent être autorisés pour la création et la publication. Le texte reste dans le volume local avec rules ; transmis à Ollama ou à Google Search uniquement si le provider correspondant est activé. Les projets sont accessibles à tout utilisateur autorisé du studio.
 
 Références : [Piper CPU CLI](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md), [RQ retries](https://python-rq.org/docs/exceptions/), [FFmpeg filters](https://ffmpeg.org/ffmpeg-filters.html).
 
@@ -170,10 +181,10 @@ docker compose up -d --build --force-recreate
 docker compose logs -f worker
 ```
 
-Les volumes SQLite, projets, cache et voix sont conservés. Ne pas utiliser `docker compose down -v` sur un serveur de production. Les anciens rendus déjà exportés restent disponibles ; effectuer un nouveau rendu pour bénéficier des nouveaux réglages. Le test E2E CI inclut désormais ambiances, installation d’une voix officielle à la demande et narration arabe réelle avec Piper (la variante eSpeak n'effectue pas ce test arabe). Gemini est testé avec réponses simulées ; une clé réelle est nécessaire pour un test en ligne.
+Les volumes SQLite, projets, cache et voix sont conservés. Ne pas utiliser `docker compose down -v` sur un serveur de production. Les anciens rendus déjà exportés restent disponibles ; effectuer un nouveau rendu pour bénéficier des nouveaux réglages. Le test E2E CI inclut ambiances, installation d’une voix officielle à la demande et narration arabe réelle avec Piper (la variante eSpeak n'effectue pas ce test arabe). Google AI utilise des réponses simulées dans les tests unitaires ; un job séparé construit l'image worker et vérifie le lancement du navigateur sur une page locale, sans dépendre de la disponibilité de Google Search.
 
-## Mise à jour v3 — rendu immersif
+## Mise à jour v4 — Google AI CLI et rendu immersif
 
-Après git pull, conserver .env et les volumes. Pour Gemini, ajouter explicitement LLM_PROVIDER=gemini (ou auto) et votre clé, puis docker compose up -d --build --force-recreate. Sans clé, les règles locales enrichies restent opérationnelles. Sur un ancien projet, « Recalibrer intensités » ajuste les valeurs existantes, « Ambiances auto » permet de remplacer les choix de fond, puis « Générer la vidéo » produit un nouveau MP4. Pour une nouvelle analyse Gemini complète, utiliser « Analyser » (confirmation requise, recrée les annotations). Les anciens exports ne sont pas retouchés automatiquement.
+Après git pull, conserver .env et les volumes. Pour le nouveau directeur artistique, ajouter LLM_PROVIDER=google_ai et INSTALL_GOOGLE_AI=1, supprimer les anciennes clés Gemini/OmniRoute, puis docker compose up -d --build --force-recreate. En cas d'indisponibilité du CLI, les règles locales enrichies restent opérationnelles. Sur un ancien projet, « Recalibrer intensités » ajuste les valeurs existantes, « Ambiances auto » permet de remplacer les choix de fond, puis « Générer la vidéo » produit un nouveau MP4. Pour une nouvelle analyse Google AI complète, utiliser « Analyser » (confirmation requise, recrée les annotations). Les anciens exports ne sont pas retouchés automatiquement.
 
 Les workflows réussis mettent à disposition les MP4, SRT et rapports générés (échantillons français et arabe Piper) dans les artifacts GitHub Actions pendant 7 jours pour permettre une vérification à l’écoute.

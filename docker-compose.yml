@@ -1,6 +1,8 @@
 name: vulnexia-audiobook
 x-common: &common
-  build: .
+  build:
+    context: .
+    target: web
   env_file: .env
   environment:
     BIND_IP: "${BIND_IP:-0.0.0.0}"
@@ -24,6 +26,12 @@ services:
     mem_limit: 512m
   worker:
     <<: *common
+    build:
+      context: .
+      target: worker
+      args:
+        INSTALL_GOOGLE_AI: "${INSTALL_GOOGLE_AI:-1}"
+    shm_size: 512m
     command: ["sh","scripts/worker.sh"]
     cpus: ${WORKER_CPUS:-4}
     mem_limit: ${WORKER_MEMORY:-4g}

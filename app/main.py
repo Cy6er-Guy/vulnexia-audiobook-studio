@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from . import config, db, queueing, voices
 from .providers.ambience import LIBRARY, choices, asset, resolve
 from .providers.video import preview_mix, MIX_VERSION
-from .providers.llm import expressive_levels
+from .providers.llm import expressive_levels, google_mode
 from .imports import import_text
 from .providers.tts import audio_key
 from .providers.image import image_key
@@ -70,8 +70,7 @@ app.mount("/static",StaticFiles(directory=static),name="static")
 
 @app.get("/health")
 def health():
-    mode=os.getenv("LLM_PROVIDER","auto")
-    return {"ok":True,"queue":bool(queueing.queue().connection.ping()),"llm_provider":("gemini" if os.getenv("GEMINI_API_KEY","").strip() else "rules") if mode=="auto" else mode,"mix_version":MIX_VERSION}
+    return {"ok":True,"queue":bool(queueing.queue().connection.ping()),"llm_provider":google_mode(),"mix_version":MIX_VERSION}
 
 @app.get("/api/voices/installed")
 def local_voices():

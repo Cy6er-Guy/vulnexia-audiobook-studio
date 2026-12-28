@@ -17,7 +17,7 @@ def execute(pid, token, operation, scene_id=None, component=None):
     update(status="running",error=None)
     try:
         if operation=="analyze":
-            result,warnings=scenes(p["text"],p["language"])
+            result,warnings=scenes(p["text"],p["language"],lambda i,n:update(progress=round(i/n*95)))
             update(scenes=result,warnings=warnings,rendered=False)
         elif operation in ("scene","render"):
             selected=[s for s in p["scenes"] if operation=="render" or s["id"]==scene_id]

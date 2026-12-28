@@ -8,7 +8,7 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 from app import config, voices
-from app.providers.llm import scenes, Gemini
+from app.providers.llm import scenes, GoogleAI, extract_annotation
 from app.providers.tts import PROSODY, audio_key
 from app.providers.ambience import write_track, asset, RATE
 
@@ -26,25 +26,32 @@ class V2(unittest.TestCase):
             self.assertEqual(voices.installed(),[name])
             self.assertEqual(voices.default_voice("ar","narrateur"),"ar_JO-kareem-medium")
             with self.assertRaises(ValueError): voices.install("../escape")
-    def test_gemini(self):
+    def test_google_ai(self):
         payload={"speaker":"Layla","voice":"ar_JO-kareem-medium","emotion":"tendu","intensity":.9,"pace":.85,"visual_prompt":"Desert at dusk","ambience":"desert_wind","ambience_volume":.2}
-        def response(p):
-            return io.BytesIO(json.dumps({"candidates":[{"content":{"parts":[{"text":json.dumps(p)}]}}]}).encode())
-        def fake(req,timeout):
-            self.assertEqual(req.get_header("X-goog-api-key"),"test-key")
-            self.assertNotIn("test-key",req.full_url)
-            return response(payload)
-        with patch.dict(os.environ,{"LLM_PROVIDER":"gemini","GEMINI_API_KEY":"test-key","GEMINI_MIN_INTERVAL":"0"}),patch.object(voices,"installed",return_value=["ar_JO-kareem-medium"]),patch("urllib.request.urlopen",side_effect=fake):
+        response="Here is the result:\n```json\n"+json.dumps(payload)+"\n```"
+        with patch.dict(os.environ,{"LLM_PROVIDER":"google_ai","GOOGLE_AI_MIN_INTERVAL":"0"}),patch.object(voices,"installed",return_value=["ar_JO-kareem-medium","ar_JO-kareem-low"]),patch("app.providers.llm.run_google",side_effect=[response,json.dumps(dict(payload,voice="ar_JO-kareem-low"))]) as mock:
             ss,w=scenes("مرحبا.\n\nأهلا.","ar")
             self.assertFalse(w);self.assertEqual(ss[0]["text"],"مرحبا.")
             self.assertEqual(ss[1]["voice"],"ar_JO-kareem-medium");self.assertEqual(ss[0]["ambience"],"desert_wind")
-        with patch.dict(os.environ,{"LLM_PROVIDER":"gemini","GEMINI_API_KEY":""}):
-            ss,w=scenes("Bonjour.");self.assertTrue(w);self.assertEqual(ss[0]["ambience"],"room_tone")
+            self.assertEqual(ss[0]["annotation_provider"],"google_ai")
+            self.assertIn("ar_JO-kareem-medium",mock.call_args.args[0])
+            self.assertIn("previous_characters",mock.call_args.args[0])
+        with patch.dict(os.environ,{"LLM_PROVIDER":"google_ai"}),patch("app.providers.llm.run_google",side_effect=TimeoutError) as mock:
+            ss,w=scenes("Bonjour.\n\nIl pleuvait.");self.assertTrue(w);self.assertEqual(ss[0]["ambience"],"room_tone")
+            self.assertEqual(ss[1]["ambience"],"rain");self.assertEqual(ss[1]["annotation_provider"],"rules");self.assertEqual(mock.call_count,1)
+        with patch.dict(os.environ,{"LLM_PROVIDER":"google_ai","GOOGLE_AI_MAX_REQUESTS":"0"}),patch("app.providers.llm.run_google") as mock:
+            ss,w=scenes("Bonjour.");self.assertTrue(w);mock.assert_not_called()
+        with patch.dict(os.environ,{"LLM_PROVIDER":"gemini","GEMINI_API_KEY":"old-key"}),patch("app.providers.llm.run_google") as mock:
+            ss,w=scenes("Bonjour.");self.assertEqual(ss[0]["annotation_provider"],"rules");mock.assert_not_called()
+        with self.assertRaises(ValueError): extract_annotation('partial {"speaker": "Layla"}')
+        with patch.dict(os.environ,{"LLM_PROVIDER":"google_ai"}),patch.object(voices,"installed",return_value=[]),patch("app.providers.llm.run_google",return_value=json.dumps(dict(payload,intensity=4,pace=0,ambience_volume=2))):
+            ss,w=scenes("Bonjour.");self.assertFalse(w);self.assertEqual((ss[0]["intensity"],ss[0]["pace"],ss[0]["voice"],ss[0]["ambience_volume"]),(1,.8,None,.5))
     def test_cache(self):
-        s=scenes("Bonjour.")[0][0]; original=audio_key(s,"fr")
+        with patch.dict(os.environ,{"LLM_PROVIDER":"rules"}): s=scenes("Bonjour.")[0][0]
+        original=audio_key(s,"fr")
         s["ambience"]="rain";self.assertEqual(original,audio_key(s,"fr"))
         s["voice"]="fr_FR-other-medium";self.assertNotEqual(original,audio_key(s,"fr"))
-        self.assertEqual(PROSODY["triste"],(.72,-4.5,.85,-6))
+        self.assertEqual(PROSODY["triste"],(.80,-3.5,.55,-5))
     def test_ambience(self):
         with tempfile.TemporaryDirectory() as d,patch.object(config,"DATA",Path(d)):
             out=Path(d)/"track.wav"

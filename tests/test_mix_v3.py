@@ -48,10 +48,10 @@ class MixV3(unittest.TestCase):
     def test_dramatic_profiles(self):
         anger,ap=expressive_filter("en_colere",1,1,"Stop !",0)
         sadness,sp=expressive_filter("triste",1,1,"Adieu…",0)
-        self.assertGreater(sp,ap+.5)
+        self.assertGreater(sp,ap+.35)
         self.assertNotEqual(anger,sadness)
-        self.assertIn("g=9.00",anger)
-        self.assertIn("g=-6.00",sadness)
+        self.assertIn("g=7.00",anger)
+        self.assertIn("g=-5.00",sadness)
 
     def test_actual_pitch_and_speed(self):
         # A non-musical sine test signal makes the independent pitch/tempo DSP measurable.

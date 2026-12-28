@@ -11,13 +11,13 @@ from .. import config, voices
 # Speed multiplier, semitones, inter-phrase silence seconds, presence EQ dB.
 # These intentionally separate the dramatic profiles; no claim of neural emotion support.
 PROSODY = {
- "neutre":      (1.00,  0.0, 0.22,  0),
- "heureux":     (1.23,  4.5, 0.11,  5),
- "nerveux":     (1.34,  4.0, 0.12,  7),
- "triste":      (0.72, -4.5, 0.85, -6),
- "en_colere":   (1.26, -3.2, 0.14,  9),
- "tendu":       (0.79, -3.5, 0.72,  3),
- "sarcastique": (0.78,  3.2, 0.55,  4)
+ "neutre":      (1.00,  0.0, 0.24,  0),
+ "heureux":     (1.15,  3.5, 0.14,  4),
+ "nerveux":     (1.28,  2.5, 0.08,  5),
+ "triste":      (0.80, -3.5, 0.55, -5),
+ "en_colere":   (1.18, -2.0, 0.12,  7),
+ "tendu":       (0.88, -2.5, 0.45,  2),
+ "sarcastique": (0.85,  2.0, 0.40,  3)
 }
 def tempo_filters(value):
     # FFmpeg atempo accepts 0.5–100, but chaining <=2 avoids dropped samples.
@@ -38,7 +38,7 @@ def expressive_filter(emotion,strength,pace,part,index):
     # Preserve headroom before EQ; shape presence and reported emotion.
     gain={"heureux":1.5,"nerveux":1.0,"triste":-2.0,"en_colere":3.0,"tendu":-1.0,"sarcastique":.5,"neutre":0}[emotion]*strength
     filt=f"aresample=48000,asetrate={round(48000*ratio)},aresample=48000,{tempo_filters(tempo/ratio)},volume=-4dB,equalizer=f=2500:t=q:w=1:g={eq*strength:.2f},volume={gain:.2f}dB,alimiter=limit=0.92:level=0:latency=1"
-    silence=.22+(pause-.22)*strength
+    silence=.24+(pause-.24)*strength
     if part.rstrip().endswith(("…","...","؟","?")): silence+=.16*strength
     return filt,silence
 
@@ -79,7 +79,7 @@ def duration(path):
 
 def audio_key(scene, language):
     selected=scene.get("voice") or voices.default_voice(language,scene["speaker"])
-    return key("tts-v4-expressive",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,selected,scene.get("audio_revision",""),
+    return key("tts-v5-user-profiles",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,selected,scene.get("audio_revision",""),
                {k:scene[k] for k in ("text","speaker","emotion","intensity","pace")})
 
 def make_audio(scene, language, folder):
