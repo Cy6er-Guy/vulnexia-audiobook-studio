@@ -6,7 +6,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from . import config, db, queueing
+from . import config, db, queueing, voices
+from .providers.ambience import LIBRARY, choices, asset
 from .imports import import_text
 from .providers.tts import audio_key
 from .providers.image import image_key
@@ -18,17 +19,19 @@ static=Path(__file__).parent/"static"
 async def protection(request:Request,call_next):
     # Optional Basic auth for reverse-proxy/LAN deployments. HTTPS required outside localhost.
     password=os.getenv("STUDIO_PASSWORD","")
+    if not password and os.getenv("BIND_IP","0.0.0.0") not in ("127.0.0.1","::1","localhost") and os.getenv("ALLOW_INSECURE_NO_AUTH","0")!="1":
+        return JSONResponse({"detail":"Configurer STUDIO_PASSWORD dans .env avant d'exposer le studio, puis recréer les conteneurs."},503)
     if password:
         import base64
         try:
             auth=request.headers.get("authorization","")
             value=base64.b64decode(auth.removeprefix("Basic "),validate=True).decode()
-            ok=secrets.compare_digest(value,os.getenv("STUDIO_USER","admin")+":"+password)
+            ok=secrets.compare_digest(value.encode(),(os.getenv("STUDIO_USER","admin")+":"+password).encode())
         except Exception: ok=False
         if not ok: return JSONResponse({"detail":"Authentication required"},401,headers={"WWW-Authenticate":'Basic realm="Audiobook Studio"'})
     # Reject browser cross-site state changes (including Basic auth CSRF).
     if request.method not in ("GET","HEAD","OPTIONS"):
-        if request.headers.get("sec-fetch-site")=="cross-site": return JSONResponse({"detail":"Cross-site request rejected"},403)
+        if request.headers.get("sec-fetch-site") in ("cross-site","same-site"): return JSONResponse({"detail":"Cross-site request rejected"},403)
     return await call_next(request)
 
 @app.exception_handler(KeyError)
@@ -48,6 +51,16 @@ class SceneEdit(BaseModel):
     intensity:float=Field(ge=0,le=1)
     pace:float=Field(ge=.8,le=1.2)
     visual_prompt:str=Field(min_length=1,max_length=1000)
+    voice:str|None=Field(default=None,max_length=120)
+    ambience:str=Field(default="none",max_length=40)
+    ambience_volume:float=Field(default=.2,ge=0,le=.5)
+
+class VoiceAssignment(BaseModel):
+    voice:str|None=Field(default=None,max_length=120)
+
+def validate_voice(voice):
+    if voice and voice not in voices.installed(): raise ValueError("Voix non installée.")
+
 
 @app.get("/")
 def index(): return FileResponse(static/"index.html")
@@ -56,6 +69,27 @@ app.mount("/static",StaticFiles(directory=static),name="static")
 @app.get("/health")
 def health():
     return {"ok":True,"queue":bool(queueing.queue().connection.ping())}
+
+@app.get("/api/voices/installed")
+def local_voices():
+    return {"items":voices.installed(),"provider":os.getenv("TTS_PROVIDER","piper")}
+
+@app.get("/api/voices")
+def voice_catalogue(refresh:bool=False): return voices.catalogue(refresh)
+
+@app.post("/api/voices/{name}/install",status_code=202)
+def voice_install(name:str): return voices.enqueue_install(name)
+
+@app.get("/api/voices/{name}/status")
+def voice_status(name:str):
+    if not voices.valid_name(name): raise ValueError("Nom de voix invalide.")
+    return {"id":name,"status":voices.job_status(name)}
+
+@app.get("/api/ambience")
+def ambience_list(): return {"items":choices()}
+
+@app.get("/api/ambience/{name}/preview")
+def ambience_preview(name:str): return FileResponse(asset(name),media_type="audio/wav")
 
 @app.get("/api/projects")
 def projects(offset:int=Query(0,ge=0),limit:int=Query(20,ge=1,le=100)): return db.listing(offset,limit)
@@ -80,6 +114,7 @@ def project(pid:str):
     except Exception: p=db.get(pid)
     folder=db.root(pid)/"cache"
     for s in p["scenes"]:
+        s.setdefault("voice",None);s.setdefault("ambience","none");s.setdefault("ambience_volume",.2)
         tag=audio_key(s,p["language"]); s["audio_ready"]=(folder/f"{tag}.wav").exists() and (folder/f"{tag}.json").exists()
         s["image_ready"]=(folder/f"{image_key(s)}.png").exists()
     p.pop("text",None)
@@ -98,13 +133,28 @@ def retry(pid:str):
 @app.put("/api/projects/{pid}/scenes/{sid}")
 def edit(pid:str,sid:int,body:SceneEdit):
     queueing.reconcile(pid)
+    validate_voice(body.voice)
+    if body.ambience not in LIBRARY: raise ValueError("Ambiance inconnue.")
     def mutate(p):
         if p["status"] in queueing.ACTIVE: raise ValueError("Traitement en cours.")
         s=next((x for x in p["scenes"] if x["id"]==sid),None)
         if s is None: raise KeyError(sid)
-        if any(s.get(k)!=v for k,v in body.model_dump().items()):
-            s.update(body.model_dump()); p["rendered"]=False
+        values=body.model_dump(exclude_unset=True)
+        if any(s.get(k)!=v for k,v in values.items()):
+            s.update(values); p["rendered"]=False
     db.change(pid,mutate); return {"ok":True}
+
+@app.put("/api/projects/{pid}/scenes/{sid}/character-voice")
+def character_voice(pid:str,sid:int,body:VoiceAssignment):
+    queueing.reconcile(pid);validate_voice(body.voice)
+    def mutate(p):
+        if p["status"] in queueing.ACTIVE: raise ValueError("Traitement en cours.")
+        scene=next((x for x in p["scenes"] if x["id"]==sid),None)
+        if scene is None: raise KeyError(sid)
+        for s in p["scenes"]:
+            if s["speaker"].casefold()==scene["speaker"].casefold():
+                if s.get("voice")!=body.voice: s["voice"]=body.voice;p["rendered"]=False
+    db.change(pid,mutate);return {"ok":True}
 
 @app.post("/api/projects/{pid}/scenes/{sid}/{component}",status_code=202)
 def regenerate(pid:str,sid:int,component:Literal["audio","image","both"]):

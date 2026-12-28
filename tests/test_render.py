@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from app.providers import tts
+from app import config
 from app.providers.common import run
 from app.providers.llm import scenes
 from app.providers.image import make_image
@@ -24,10 +25,12 @@ class Render(unittest.TestCase):
             folder=Path(d); ss,_=scenes("The lake was calm.\n\nI am nervous!\n\nShe smiled happily.")
             entries=[]
             for s in ss:
+                s.update(ambience=["rain","suspense","fireplace"][s["id"]-1],ambience_volume=.25)
                 a,c=tts.make_audio(s,"en",folder); im=make_image(s,folder)
                 self.assertEqual(tts.make_audio(s,"en",folder)[0],a)
                 entries.append((s,a,im,c))
-            output=VideoProvider().render({"title":"Test"},entries,folder/"output")
+            with patch.object(config,"DATA",folder):
+                output=VideoProvider().render({"title":"Test"},entries,folder/"output")
             info=json.loads(run(["ffprobe","-v","error","-show_streams","-show_chapters","-of","json",output]).stdout)
             v=next(x for x in info["streams"] if x["codec_type"]=="video")
             a=next(x for x in info["streams"] if x["codec_type"]=="audio")

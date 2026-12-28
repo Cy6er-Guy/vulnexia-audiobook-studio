@@ -6,28 +6,28 @@ import shlex
 import wave
 from pathlib import Path
 from .common import run, ffmpeg, key, atomic_text
-from .. import config
+from .. import config, voices
 
 PROSODY = {
- "neutre":(1,0,.24,0), "heureux":(1.12,2,.16,2), "nerveux":(1.22,1,.12,3),
- "triste":(.86,-2,.42,-3), "en_colere":(1.12,1,.16,4), "tendu":(.92,-1,.36,1),
- "sarcastique":(.90,1,.35,0)
+ "neutre":      (1.00,  0.0, 0.24,  0),
+ "heureux":     (1.15,  3.5, 0.14,  4),
+ "nerveux":     (1.28,  2.5, 0.08,  5),
+ "triste":      (0.80, -3.5, 0.55, -5),
+ "en_colere":   (1.18, -2.0, 0.12,  7),
+ "tendu":       (0.88, -2.5, 0.45,  2),
+ "sarcastique": (0.85,  2.0, 0.40,  3)
 }
 class TTSProvider(ABC):
     @abstractmethod
     def synthesize(self, text, language, speaker, emotion, output): ...
 
 class Piper(TTSProvider):
+    def __init__(self,voice=None): self.voice=voice
     def synthesize(self,text,language,speaker,emotion,output):
-        base={"fr":"fr_FR-siwis-medium","en":"en_US-ljspeech-medium"}
-        model=os.getenv("PIPER_VOICE_"+language.upper(),base.get(language,""))
-        # Optional character voice, selected only by administrator.
-        if speaker!="narrateur":
-            model=os.getenv("PIPER_CHARACTER_"+language.upper(),model)
+        model=self.voice or voices.default_voice(language,speaker)
+        if model not in voices.installed():
+            raise RuntimeError("Modèle Piper absent : installer "+model+" avant le rendu.")
         path=config.MODELS/(model+".onnx")
-        if language=="ar" and not model: return Espeak().synthesize(text,language,speaker,emotion,output)
-        if not model or not path.is_file():
-            raise RuntimeError("Modèle Piper absent : installer les voix ou sélectionner espeak.")
         input_file=output.with_suffix(".txt")
         input_file.write_text(text,encoding="utf-8")
         try: run(["python","-m","piper_tts","-m",path,"-f",output,"--input-file",input_file],timeout=config.COMMAND_TIMEOUT)
@@ -53,7 +53,8 @@ def duration(path):
     with wave.open(str(path),"rb") as w: return w.getnframes()/w.getframerate()
 
 def audio_key(scene, language):
-    return key("tts-v2",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,scene.get("audio_revision",""),
+    selected=scene.get("voice") or voices.default_voice(language,scene["speaker"])
+    return key("tts-v3",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,selected,scene.get("audio_revision",""),
                {k:scene[k] for k in ("text","speaker","emotion","intensity","pace")})
 
 def make_audio(scene, language, folder):
@@ -63,6 +64,7 @@ def make_audio(scene, language, folder):
     if out.exists() and info.exists():
         return out,json.loads(info.read_text())
     provider=get_provider()
+    if isinstance(provider,Piper): provider.voice=scene.get("voice") or None
     speed,pitch,pause,eq=PROSODY[scene["emotion"]]
     strength=scene["intensity"]; speed=(1+(speed-1)*strength)*scene["pace"]; ratio=2**(pitch*strength/12)
     pieces=[]

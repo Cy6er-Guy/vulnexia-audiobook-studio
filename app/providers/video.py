@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 from .common import ffmpeg, run, key, atomic_text
 from .tts import duration
+from .ambience import write_track
 from .. import config
 
 def timestamp(seconds, srt=False):
@@ -47,32 +48,42 @@ def meta_escape(s):
 class VideoProvider:
     def render(self,project,entries,folder,progress=lambda i:None):
         folder.mkdir(parents=True,exist_ok=True)
-        clips=[]; cues=[]; chapters=[]; cursor=0; previous=None
+        clips=[]; cues=[]; chapters=[]; timeline=[]; cursor=0; previous=None
         combined=folder/"combined.tmp.wav"; concat=folder/"concat.tmp.txt"; metadata=folder/"chapters.tmp.ffmeta"
         final=folder/"video.mp4"; temporary=folder/"video.tmp.mp4"
+        ambience=folder/"ambience.tmp.wav"; mixed=folder/"mixed.tmp.wav"
         try:
             with wave.open(str(combined),"wb") as w:
                 w.setparams((1,2,48000,0,"NONE","not compressed"))
                 for i,(scene,audio,image,scene_cues) in enumerate(entries):
                     clip,frames=make_clip(audio,image,folder,previous); clips.append(clip); previous=image
                     samples=round(frames/config.FPS*48000)
+                    timeline.append((scene,samples))
                     with wave.open(str(audio),"rb") as a: raw=a.readframes(a.getnframes())
                     w.writeframes(raw+b"\0\0"*max(0,samples-len(raw)//2))
                     start=cursor/48000; cursor+=samples; end=cursor/48000
                     cues.extend(dict(text=c["text"],start=start+c["start"],end=start+c["end"]) for c in scene_cues)
                     chapters.append({"title":f"Scène {scene['id']} – {scene['speaker']}","start":start,"end":end})
                     progress(i+1)
+            # Narration remains frame aligned. Only background ambience crossfades.
+            source=combined
+            if any(s.get("ambience","none")!="none" and s.get("ambience_volume",.2)>0 for s,_ in timeline):
+                write_track(ambience,timeline)
+                run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-i",combined,"-i",ambience,
+                     "-filter_complex","[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1[a]",
+                     "-map","[a]","-c:a","pcm_s16le",mixed],timeout=config.JOB_TIMEOUT)
+                source=mixed
             concat.write_text("".join(f"file '{p.name}'\n" for p in clips))
             metadata.write_text(";FFMETADATA1\n"+"title="+meta_escape(project["title"])+"\n"+"".join(
                 f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(c['start']*1000)}\nEND={round(c['end']*1000)}\ntitle={meta_escape(c['title'])}\n" for c in chapters))
             target=float(os.getenv("LOUDNESS_LUFS","-16"))
             baseline=f"loudnorm=I={target}:TP=-1.5:LRA=11"
-            measure=run(["ffmpeg","-hide_banner","-nostdin","-i",combined,"-af",baseline+":print_format=json","-f","null","-"],timeout=config.JOB_TIMEOUT)
+            measure=run(["ffmpeg","-hide_banner","-nostdin","-i",source,"-af",baseline+":print_format=json","-f","null","-"],timeout=config.JOB_TIMEOUT)
             report=json.loads(re.findall(r'\{[^{}]+\}',measure.stderr.decode())[-1])
             af=baseline
             if all(math.isfinite(float(report[k])) for k in ("input_i","input_tp","input_lra","input_thresh","target_offset")):
                 af+=f":measured_I={report['input_i']}:measured_TP={report['input_tp']}:measured_LRA={report['input_lra']}:measured_thresh={report['input_thresh']}:offset={report['target_offset']}:linear=true"
-            run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-f","concat","-safe","1","-i",concat,"-i",combined,"-i",metadata,
+            run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-f","concat","-safe","1","-i",concat,"-i",source,"-i",metadata,
                  "-map","0:v:0","-map","1:a:0","-map_metadata","2","-map_chapters","2","-c:v","copy","-af",af,"-ar","48000","-ac","2","-c:a","aac","-b:a","192k","-movflags","+faststart",temporary],timeout=config.JOB_TIMEOUT)
             srt="\n".join(f"{i}\n{timestamp(c['start'],True)} --> {timestamp(c['end'],True)}\n{chr(10).join(textwrap.wrap(c['text'],width=44))}\n" for i,c in enumerate(cues,1))
             atomic_text(folder/"subtitles.srt",srt)
@@ -82,5 +93,5 @@ class VideoProvider:
             atomic_text(folder/"metadata.json",json.dumps({"title":project["title"],"description":project["title"]+"\n\n"+chapter_text,"chapters":chapters,"duration_seconds":cursor/48000,"loudness_target":target},ensure_ascii=False,indent=2))
             os.replace(temporary,final)
         finally:
-            for p in (combined,concat,metadata,temporary): p.unlink(missing_ok=True)
+            for p in (combined,concat,metadata,temporary,ambience,mixed): p.unlink(missing_ok=True)
         return final

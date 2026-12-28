@@ -3,6 +3,7 @@ x-common: &common
   build: .
   env_file: .env
   environment:
+    BIND_IP: "${BIND_IP:-0.0.0.0}"
     DATA_DIR: /data
     MODELS_DIR: /models
     REDIS_URL: redis://valkey:6379/0
@@ -18,7 +19,7 @@ services:
   web:
     <<: *common
     ports:
-      - "${BIND_IP:-127.0.0.1}:${PORT:-8080}:8080"
+      - "${BIND_IP:-0.0.0.0}:${PORT:-8080}:8080"
     cpus: 1
     mem_limit: 512m
   worker:

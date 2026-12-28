@@ -29,6 +29,10 @@ def main():
     path="/api/projects/"+p["id"];req(path+"/analyze","POST");p=wait(path)
     assert [s["emotion"] for s in p["scenes"]]==["neutre","nerveux","heureux"]
     req(path+"/scenes/2/image","POST");p=wait(path);assert p["scenes"][1]["image_ready"]
+    for i,scene in enumerate(p["scenes"]):
+        body={k:scene[k] for k in ("text","speaker","emotion","intensity","pace","visual_prompt","voice","ambience","ambience_volume")}
+        body.update(ambience=["rain","suspense","fireplace"][i],ambience_volume=.25)
+        req(path+f"/scenes/{scene['id']}","PUT",body)
     req(path+"/render","POST");p=wait(path);assert p["rendered"]
     with tempfile.TemporaryDirectory() as d:
         for name in ("video.mp4","subtitles.srt","chapters.txt","chapters.ffmeta","metadata.json"):
@@ -38,5 +42,28 @@ def main():
         a=next(s for s in probe["streams"] if s["codec_type"]=="audio")
         assert (v["width"],v["height"],v["r_frame_rate"],a["codec_name"])==(1920,1080,"30/1","aac")
         assert len(probe["chapters"])==3
-    print("E2E OK",p["id"])
+    print("E2E OK with ambience",p["id"])
+    if os.getenv("TEST_PIPER")=="piper":
+        local=req("/api/voices/installed")["items"]
+        assert "ar_JO-kareem-medium" in local
+        official=req("/api/voices")["items"]
+        assert any(v["id"]=="ar_JO-kareem-low" and v["official"] for v in official)
+        vid="ar_JO-kareem-low"
+        req(f"/api/voices/{vid}/install","POST")
+        until=time.monotonic()+900
+        while time.monotonic()<until:
+            status=req(f"/api/voices/{vid}/status")["status"];print("voice install",status,flush=True)
+            if status=="installed": break
+            if status in ("failed","stopped","canceled","finished"): raise RuntimeError(status)
+            time.sleep(3)
+        else: raise TimeoutError("Voice install timeout")
+        assert req(f"/api/voices/{vid}/install","POST")["status"]=="installed"
+        a=req("/api/projects","POST",{"title":"Arabic E2E","language":"ar","text":"كان الجو هادئاً.\n\nشعر بالقلق ثم ابتسم."})
+        ap="/api/projects/"+a["id"];req(ap+"/analyze","POST");a=wait(ap)
+        second=a["scenes"][1];body={k:second[k] for k in ("text","speaker","emotion","intensity","pace","visual_prompt","voice","ambience","ambience_volume")}
+        body["voice"]=vid;req(ap+"/scenes/2","PUT",body)
+        req(ap+"/render","POST");a=wait(ap);assert a["rendered"]
+        assert a["scenes"][1]["voice"]==vid
+        assert req(ap+"/download/video.mp4",raw=True)
+        print("ARABIC PIPER AND VOICE INSTALL OK")
 if __name__=="__main__": main()
