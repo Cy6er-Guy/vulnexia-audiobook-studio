@@ -39,6 +39,7 @@ def enqueue(pid,operation,scene_id=None,component=None):
     def reserve(p):
         if p["status"] in ACTIVE: raise ValueError("Un traitement est déjà en cours.")
         if operation!="analyze" and not p["scenes"]: raise ValueError("Analyser le texte d'abord.")
+        if operation=="retry_annotation" and not any(s.get("annotation_provider")=="rules" for s in p["scenes"]): raise ValueError("Aucune scène issue des règles locales.")
         if scene_id is not None and not any(s["id"]==scene_id for s in p["scenes"]): raise ValueError("Scène inconnue.")
         p.update(status="queued",progress=0,error=None,job_id=token,queued_at=time.time(),
                  operation={"kind":operation,"scene_id":scene_id,"component":component})

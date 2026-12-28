@@ -1,0 +1,10 @@
+# Optional source-only hotfix for existing V4 images. Does not rebuild the browser.
+services:
+  web:
+    volumes:
+      - ./app:/studio/app:ro
+      - ./scripts:/studio/scripts:ro
+  worker:
+    volumes:
+      - ./app:/studio/app:ro
+      - ./scripts:/studio/scripts:ro

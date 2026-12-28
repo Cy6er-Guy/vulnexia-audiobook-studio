@@ -19,6 +19,10 @@ def execute(pid, token, operation, scene_id=None, component=None):
         if operation=="analyze":
             result,warnings=scenes(p["text"],p["language"],lambda i,n:update(progress=round(i/n*95)))
             update(scenes=result,warnings=warnings,rendered=False)
+        elif operation=="retry_annotation":
+            result,warnings=scenes("",p["language"],lambda i,n:update(progress=round(i/n*95)),existing=p["scenes"])
+            changed=any(old.get("annotation_provider")=="rules" and new.get("annotation_provider")=="google_ai" for old,new in zip(p["scenes"],result))
+            update(scenes=result,warnings=warnings,rendered=p["rendered"] and not changed)
         elif operation in ("scene","render"):
             selected=[s for s in p["scenes"] if operation=="render" or s["id"]==scene_id]
             if not selected: raise ValueError("No matching scenes")

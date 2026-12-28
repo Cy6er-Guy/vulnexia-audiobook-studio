@@ -6,9 +6,6 @@ WORKDIR /studio
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 RUN groupadd -g 10001 studio && useradd -u 10001 -g studio -m studio && mkdir /data /models && chown -R studio:studio /data /models
-COPY --chown=studio:studio app app
-COPY --chown=studio:studio scripts scripts
-COPY --chown=studio:studio tests tests
 USER studio
 # Fresh named volumes inherit the preinstalled model; worker.sh also repairs older volumes.
 RUN python -m piper_tts.download_voices --data-dir /models ar_JO-kareem-medium
@@ -35,6 +32,12 @@ USER studio
 WORKDIR /opt
 RUN if [ "$INSTALL_GOOGLE_AI" = 1 ]; then cd /opt/google-ai && npm install --no-audit --no-fund --save-exact 'playwright-core@<1.63' camoufox node-html-markdown diff && npx --no-install camoufox fetch && node --check gai.js; fi
 WORKDIR /studio
+COPY --chown=studio:studio app app
+COPY --chown=studio:studio scripts scripts
+COPY --chown=studio:studio tests tests
 CMD ["sh","scripts/worker.sh"]
 
 FROM base AS web
+COPY --chown=studio:studio app app
+COPY --chown=studio:studio scripts scripts
+COPY --chown=studio:studio tests tests

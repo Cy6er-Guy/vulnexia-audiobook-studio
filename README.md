@@ -111,11 +111,13 @@ INSTALL_GOOGLE_AI=1
 GOOGLE_AI_TIMEOUT=150
 GOOGLE_AI_MIN_INTERVAL=5
 GOOGLE_AI_MAX_REQUESTS=100
+GOOGLE_AI_ATTEMPTS=2
+GOOGLE_AI_FAILURE_LIMIT=3
 ```
 
 Le worker Docker installe Node.js 22, Camoufox/Firefox headless, Playwright et les dépendances Linux, puis télécharge [KevCui/google-ai-search-cli](https://github.com/KevCui/google-ai-search-cli/tree/28db72a9ea661fc09ebf4001894e9f602c6e60c6) à un commit précis, avec vérification SHA-256. Le script est accessible via /usr/local/bin/gai. Il n'est pas copié dans ce dépôt : aucune licence explicite n'a été trouvée dans le dépôt amont à ce commit ; vérifier les droits avant toute redistribution de l'image contenant ce script. Le projet VULNEXIA reste GPL-3.0. Pour un build entièrement local côté analyse, utiliser INSTALL_GOOGLE_AI=0 et LLM_PROVIDER=rules (ou ollama).
 
-Chaque scène est envoyée au CLI avec un contexte limité et les voix installées, sans clé ni compte configurés dans VULNEXIA. Le JSON extrait de la réponse texte est validé : personnage, voix installée, émotion, intensité, débit, prompt visuel anglais/français, ambiance et volume. Le texte de narration original n'est pas modifié. Les voix des personnages récurrents sont conservées. Timeout, intervalle minimal, budget de requêtes par projet et nettoyage du groupe de processus navigateur protègent le worker. À la première erreur (dont page de consentement, CAPTCHA, connexion requise, réponse partielle/invalide, budget atteint), les règles locales traitent cette scène et les suivantes, sans essayer de contourner le blocage. L'interface affiche la provenance réelle de chaque annotation et la progression.
+Chaque scène est envoyée au CLI avec un contexte limité et les voix installées, sans clé ni compte configurés dans VULNEXIA. Le JSON extrait de la réponse texte est validé : personnage, voix installée, émotion, intensité, débit, prompt visuel anglais/français, ambiance et volume. Le texte de narration original n'est pas modifié. Les voix des personnages récurrents sont conservées. Timeout, intervalle minimal, budget de requêtes par projet et nettoyage du groupe de processus navigateur protègent le worker. Une réponse mal formée, incomplète ou un timeout peut être retenté (2 tentatives au total par défaut, au maximum 3). Après échec, les règles locales traitent la scène concernée et Google AI reprend à la suivante. Après 3 scènes consécutives en échec, en cas de refus d'accès ou de limitation explicite, d'erreur du CLI, ou de budget local atteint, le projet continue en règles locales sans tenter de contourner le blocage. Le budget compte toutes les requêtes, y compris les tentatives. Une réponse JSON valide avec les champs narratifs essentiels peut conserver ses annotations même si certaines données audio facultatives manquent ; les valeurs locales de secours sont signalées. L'interface affiche la provenance, le nombre de requêtes et la cause par scène, ainsi qu'un résumé global. Les logs du worker contiennent un code de diagnostic, sans texte du livre ni réponse brute. Le bouton « Réanalyser les scènes locales » reprend uniquement les scènes de provenance rules et conserve leurs textes, identifiants, ainsi que les scènes déjà analysées par Google AI. Les annotations des scènes locales réussies sont remplacées ; celles qui échouent de nouveau restent inchangées sauf diagnostic. Un rendu existant est invalidé si une annotation est remplacée.
 
 **Important :** ce CLI utilise une interface web tierce, non une API officielle stable. L'accès sans connexion, le format des réponses, la disponibilité, les limitations et les conditions du service peuvent évoluer ; le fonctionnement en ligne n'est pas garanti. Le service reste externe et propriétaire ; ni Google Search ni son modèle ne deviennent open-source par cette intégration. **Le texte de chaque passage et un contexte limité sont transmis à Google**, potentiellement dans l'URL de recherche. N'utiliser que des textes que vous êtes autorisé à transmettre. Pour la confidentialité ou un serveur hors ligne après installation, choisir rules ou Ollama. Les anciens LLM_PROVIDER=auto, gemini ou omniroute basculent sur rules ; choisir explicitement google_ai pour activer le réseau. Supprimer les anciennes variables de clés de .env.
 
@@ -123,9 +125,19 @@ Test manuel, avec un passage fictif uniquement (nécessite Internet ; aucune con
 
 ```bash
 docker compose exec worker python scripts/check_google_ai.py
+# Pour tester trois scènes fictives :
+docker compose exec worker python scripts/check_google_ai.py --multi
 ```
 
-Après modification des variables : `docker compose up -d --build --force-recreate`.
+Après modification des variables : `docker compose up -d --force-recreate web worker`.
+
+**Mise à jour du code sans reconstruire le navigateur** (si les images V4 sont déjà présentes et que les dépendances n'ont pas changé) : mettre à jour les fichiers du dépôt, garder .env et les volumes, puis lancer :
+
+```bash
+docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build --force-recreate --no-deps web worker
+```
+
+Cet override monte app/ et scripts/ en lecture seule. Réutiliser les deux fichiers Compose pour les recréations tant que les images ne sont pas mises à jour. Pour revenir au déploiement standard, reconstruire les images puis lancer Compose sans l'override. Les couches de dépendances sont désormais placées avant le code applicatif dans le Dockerfile, pour permettre leur réutilisation lors des prochains builds.
 
 ## Vidéo et synchronisation
 

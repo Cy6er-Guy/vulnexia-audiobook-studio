@@ -1,15 +1,25 @@
 """Opt-in live diagnostic, never used in automatic CI or on real book content."""
 import os
+import argparse
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.providers.llm import scenes
 
 if __name__=="__main__":
+    parser=argparse.ArgumentParser(description="Live Google AI diagnostic with synthetic text only.")
+    parser.add_argument("--multi",action="store_true",help="Test 3 distinct scenes instead of one")
+    args=parser.parse_args()
     os.environ["LLM_PROVIDER"]="google_ai"
-    result,warnings=scenes("Layla tremblait de peur en entendant des pas dans le couloir sombre.","fr")
-    print("Provider:",result[0]["annotation_provider"])
-    print("Emotion:",result[0]["emotion"],"Intensité:",result[0]["intensity"],"Ambiance:",result[0]["ambience"])
+    text="Layla tremblait de peur en entendant des pas dans le couloir sombre."
+    if args.multi:
+        text+="\n\nSami se mit à rire en découvrant la surprise.\n\nLa pluie tombait sur les fenêtres du vieux château."
+    result,warnings=scenes(text,"fr")
+    for s in result:
+        print("Scène:",s["id"],"Provider:",s["annotation_provider"],"Requêtes:",s.get("annotation_attempts"))
+        print("Emotion:",s["emotion"],"Intensité:",s["intensity"],"Ambiance:",s["ambience"])
+        if s.get("annotation_error"): print("Code:",s["annotation_error_code"],"Cause:",s["annotation_error"])
+        if s.get("annotation_notes"): print(*s["annotation_notes"])
     if warnings:
         print(*warnings)
         sys.exit(1)
