@@ -5,3 +5,5 @@ __pycache__/
 data/
 models/
 .venv/
+/workspace-secrets/
+/workspace-ca.pem

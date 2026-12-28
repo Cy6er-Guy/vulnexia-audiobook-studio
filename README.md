@@ -200,3 +200,79 @@ Les volumes SQLite, projets, cache et voix sont conservés. Ne pas utiliser `doc
 Après git pull, conserver .env et les volumes. Pour le nouveau directeur artistique, ajouter LLM_PROVIDER=google_ai et INSTALL_GOOGLE_AI=1, supprimer les anciennes clés Gemini/OmniRoute, puis docker compose up -d --build --force-recreate. En cas d'indisponibilité du CLI, les règles locales enrichies restent opérationnelles. Sur un ancien projet, « Recalibrer intensités » ajuste les valeurs existantes, « Ambiances auto » permet de remplacer les choix de fond, puis « Générer la vidéo » produit un nouveau MP4. Pour une nouvelle analyse Google AI complète, utiliser « Analyser » (confirmation requise, recrée les annotations). Les anciens exports ne sont pas retouchés automatiquement.
 
 Les workflows réussis mettent à disposition les MP4, SRT et rapports générés (échantillons français et arabe Piper) dans les artifacts GitHub Actions pendant 7 jours pour permettre une vérification à l’écoute.
+
+## Directeur artistique via VULNEXIA AI Workspace
+
+Le fournisseur `LLM_PROVIDER=workspace` utilise l'API HTTPS v1 de
+[VULNEXIA AI Workspace](https://github.com/Cy6er-Guy/Vulnexia-AI-Workspace).
+Compatibilité vérifiée contre le code de l'API au commit
+`93872a257e9e86fcd6acce0ea6bd9baa95d85b89` : GET /api/v1/health,
+POST /api/v1/conversations puis POST /api/v1/ask avec Bearer et
+X-Vulnexia-Request: 1. Pas de Node.js ni de navigateur nécessaire dans
+Audiobook Studio pour ce mode. Workspace conserve son propre moteur distant.
+Aucune clé Gemini n'est nécessaire, mais le jeton **local** de Workspace est obligatoire.
+
+Chaque analyse ouvre une conversation séparée, sans historique ni pièces jointes,
+pour annoter les scènes une à une. Le contexte des personnages reste limité.
+Les prompts et réponses sont conservés dans Workspace ; ils peuvent être transmis
+à Google par son moteur. N'envoyez que les textes autorisés. Les conversations
+créées restent visibles dans Workspace et ne sont pas supprimées automatiquement.
+La réponse est validée et la narration n'est jamais réécrite. Les erreurs
+d'authentification, de service, de TLS et de transport interrompent l'usage de
+Workspace pour le reste du job, avec repli local explicite. Une réponse complète
+mais invalide ou partielle signalée peut être retentée ; une requête HTTP dont
+le résultat est ambigu n'est pas rejouée automatiquement. Aucun basculement
+automatique vers le CLI direct en cas de blocage du service. Le provider
+`google_ai` reste sélectionnable manuellement, indépendamment de Workspace.
+Le budget et l'intervalle sont propres au job, pas aux autres clients Workspace.
+La limite API de 4000 caractères est respectée ; un prompt hors limite est rejeté
+avec diagnostic. La disponibilité du moteur sous-jacent n'est pas garantie.
+
+### Installation sur le même serveur
+
+Depuis Audiobook Studio (adapter les chemins si nécessaire), comme root :
+
+```bash
+AI=/home/jaber/AI_local/Vulnexia-AI-Workspace-main
+openssl x509 -in "$AI/certs/cert.pem" -noout -subject -ext subjectAltName
+install -m 644 "$AI/certs/cert.pem" workspace-ca.pem
+install -d -m 700 workspace-secrets
+install -m 400 -o 10001 -g 10001 "$AI/secrets/api_token" workspace-secrets/api_token
+```
+
+Si Workspace utilise un certificat TLS public déjà approuvé, la CA fournie peut
+être omise en configurant uniquement le jeton (adapter l'override).
+Modifier **les lignes existantes** dans .env, sans remplacer le mot de passe ni
+les autres réglages :
+
+```dotenv
+LLM_PROVIDER=workspace
+INSTALL_GOOGLE_AI=0
+WORKSPACE_API_URL=https://IP_OU_DNS_DU_CERTIFICAT:55661/api/v1
+WORKSPACE_TOKEN_FILE=/run/workspace/api_token
+WORKSPACE_CA_FILE=/run/workspace/ca.pem
+WORKSPACE_TIMEOUT=700
+WORKSPACE_MIN_INTERVAL=5
+WORKSPACE_MAX_REQUESTS=100
+```
+
+Remplacer IP_OU_DNS_DU_CERTIFICAT par une adresse joignable depuis le conteneur
+et présente dans les SAN du certificat. Ne pas utiliser localhost : il désigne
+le conteneur lui-même. host.docker.internal est ajouté par l'override, mais ne
+peut être utilisé en HTTPS que si le certificat couvre ce nom. Ne pas désactiver
+la vérification TLS. Le token n'est pas ajouté à Git ni à l'image Docker.
+Si le certificat ou le jeton est renouvelé, recopier puis recréer le worker.
+
+Pour les images V4/V5 existantes, sans reconstruction :
+
+```bash
+docker compose -f docker-compose.yml -f compose.source.yml -f compose.workspace.yml up -d --no-build --force-recreate --no-deps web worker
+docker compose exec worker python scripts/check_workspace_ai.py
+```
+
+Pour une installation neuve ou une prochaine reconstruction, avec
+INSTALL_GOOGLE_AI=0, supprimer compose.source.yml de la commande et utiliser
+`docker compose -f docker-compose.yml -f compose.workspace.yml up -d --build`.
+Réutiliser les overrides lors de toute recréation. Le test réel utilise uniquement
+un texte fictif ; `--multi` teste trois scènes. Le test health ne valide que le
+serveur, tandis que le test d'annotation valide aussi le moteur.

@@ -1,0 +1,8 @@
+# Optional secure Workspace connection; create the files before starting.
+services:
+  worker:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./workspace-ca.pem:/run/workspace/ca.pem:ro
+      - ./workspace-secrets/api_token:/run/workspace/api_token:ro

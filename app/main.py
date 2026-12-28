@@ -135,7 +135,7 @@ def project(pid:str):
 def analyze(pid:str): return queueing.enqueue(pid,"analyze")
 @app.post("/api/projects/{pid}/retry-annotation",status_code=202)
 def retry_annotation(pid:str):
-    if google_mode()!="google_ai": raise ValueError("Google AI doit être configuré.")
+    if google_mode() not in ("google_ai","workspace"): raise ValueError("Google AI ou Workspace doit être configuré.")
     return queueing.enqueue(pid,"retry_annotation")
 @app.post("/api/projects/{pid}/render",status_code=202)
 def render(pid:str): return queueing.enqueue(pid,"render")
