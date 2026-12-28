@@ -7,7 +7,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from . import config, db, queueing, voices
-from .providers.ambience import LIBRARY, choices, asset
+from .providers.ambience import LIBRARY, choices, asset, resolve
+from .providers.video import preview_mix, MIX_VERSION
+from .providers.llm import expressive_levels
 from .imports import import_text
 from .providers.tts import audio_key
 from .providers.image import image_key
@@ -52,7 +54,7 @@ class SceneEdit(BaseModel):
     pace:float=Field(ge=.8,le=1.2)
     visual_prompt:str=Field(min_length=1,max_length=1000)
     voice:str|None=Field(default=None,max_length=120)
-    ambience:str=Field(default="none",max_length=40)
+    ambience:str=Field(default="auto",max_length=40)
     ambience_volume:float=Field(default=.2,ge=0,le=.5)
 
 class VoiceAssignment(BaseModel):
@@ -68,7 +70,8 @@ app.mount("/static",StaticFiles(directory=static),name="static")
 
 @app.get("/health")
 def health():
-    return {"ok":True,"queue":bool(queueing.queue().connection.ping())}
+    mode=os.getenv("LLM_PROVIDER","auto")
+    return {"ok":True,"queue":bool(queueing.queue().connection.ping()),"llm_provider":("gemini" if os.getenv("GEMINI_API_KEY","").strip() else "rules") if mode=="auto" else mode,"mix_version":MIX_VERSION}
 
 @app.get("/api/voices/installed")
 def local_voices():
@@ -114,10 +117,19 @@ def project(pid:str):
     except Exception: p=db.get(pid)
     folder=db.root(pid)/"cache"
     for s in p["scenes"]:
-        s.setdefault("voice",None);s.setdefault("ambience","none");s.setdefault("ambience_volume",.2)
+        s.setdefault("voice",None);s.setdefault("ambience_volume",.2)
+        if "ambience" not in s or (s["ambience"]=="none" and not s.get("ambience_mode")): s["ambience"]="auto"
+        s["effective_ambience"]=resolve(s)[0]
         tag=audio_key(s,p["language"]); s["audio_ready"]=(folder/f"{tag}.wav").exists() and (folder/f"{tag}.json").exists()
         s["image_ready"]=(folder/f"{image_key(s)}.png").exists()
     p.pop("text",None)
+    if p.get("rendered"):
+        try:
+            import json
+            report=json.loads((db.root(pid)/"output"/"metadata.json").read_text()).get("audio_mix",{})
+            p["mix_report"]=report
+            if report.get("version")!=MIX_VERSION: p["render_warning"]="Ancien mix audio : relancer le rendu pour bénéficier du mixage v3."
+        except (OSError,ValueError): p["render_warning"]="Rapport de mix non disponible : relancer le rendu."
     return p
 
 @app.post("/api/projects/{pid}/analyze",status_code=202)
@@ -140,9 +152,32 @@ def edit(pid:str,sid:int,body:SceneEdit):
         s=next((x for x in p["scenes"] if x["id"]==sid),None)
         if s is None: raise KeyError(sid)
         values=body.model_dump(exclude_unset=True)
+        if "ambience" in values: values["ambience_mode"]="manual"
         if any(s.get(k)!=v for k,v in values.items()):
             s.update(values); p["rendered"]=False
     db.change(pid,mutate); return {"ok":True}
+
+@app.post("/api/projects/{pid}/prosody/auto")
+def automatic_prosody(pid:str):
+    queueing.reconcile(pid)
+    def mutate(p):
+        if p["status"] in queueing.ACTIVE: raise ValueError("Traitement en cours.")
+        for s in p["scenes"]:
+            intensity,pace=expressive_levels(s["text"],s["emotion"])
+            s.update(intensity=intensity,pace=pace)
+        p["rendered"]=False
+    db.change(pid,mutate);return {"ok":True}
+
+@app.post("/api/projects/{pid}/ambience/auto")
+def automatic_ambience(pid:str):
+    queueing.reconcile(pid)
+    def mutate(p):
+        if p["status"] in queueing.ACTIVE: raise ValueError("Traitement en cours.")
+        for s in p["scenes"]:
+            # Explicitly requested bulk action; do not touch text, voice, or emotion.
+            s.update(ambience="auto",ambience_mode="manual",ambience_volume=.22)
+        p["rendered"]=False
+    db.change(pid,mutate);return {"ok":True}
 
 @app.put("/api/projects/{pid}/scenes/{sid}/character-voice")
 def character_voice(pid:str,sid:int,body:VoiceAssignment):
@@ -161,12 +196,13 @@ def regenerate(pid:str,sid:int,component:Literal["audio","image","both"]):
     return queueing.enqueue(pid,"scene",sid,component)
 
 @app.get("/api/projects/{pid}/scenes/{sid}/preview/{component}")
-def preview(pid:str,sid:int,component:Literal["audio","image"]):
+def preview(pid:str,sid:int,component:Literal["audio","image","mix"]):
     p=db.get(pid); s=next((x for x in p["scenes"] if x["id"]==sid),None)
     if s is None: raise KeyError(sid)
-    name=audio_key(s,p["language"])+".wav" if component=="audio" else image_key(s)+".png"
+    name=audio_key(s,p["language"])+".wav" if component in ("audio","mix") else image_key(s)+".png"
     path=db.root(pid)/"cache"/name
     if not path.is_file(): raise HTTPException(404,"Prévisualisation indisponible.")
+    if component=="mix": path=preview_mix(s,path,path.parent)
     return FileResponse(path)
 
 @app.get("/api/projects/{pid}/download/{name}")

@@ -39,16 +39,16 @@ class V2(unittest.TestCase):
             self.assertFalse(w);self.assertEqual(ss[0]["text"],"مرحبا.")
             self.assertEqual(ss[1]["voice"],"ar_JO-kareem-medium");self.assertEqual(ss[0]["ambience"],"desert_wind")
         with patch.dict(os.environ,{"LLM_PROVIDER":"gemini","GEMINI_API_KEY":""}):
-            ss,w=scenes("Bonjour.");self.assertTrue(w);self.assertEqual(ss[0]["ambience"],"none")
+            ss,w=scenes("Bonjour.");self.assertTrue(w);self.assertEqual(ss[0]["ambience"],"room_tone")
     def test_cache(self):
         s=scenes("Bonjour.")[0][0]; original=audio_key(s,"fr")
         s["ambience"]="rain";self.assertEqual(original,audio_key(s,"fr"))
         s["voice"]="fr_FR-other-medium";self.assertNotEqual(original,audio_key(s,"fr"))
-        self.assertEqual(PROSODY["triste"],(.8,-3.5,.55,-5))
+        self.assertEqual(PROSODY["triste"],(.72,-4.5,.85,-6))
     def test_ambience(self):
         with tempfile.TemporaryDirectory() as d,patch.object(config,"DATA",Path(d)):
             out=Path(d)/"track.wav"
-            write_track(out,[({"ambience":"rain","ambience_volume":.25},RATE),({"ambience":"desert_wind","ambience_volume":.2},RATE),({"ambience":"none"},RATE)])
+            write_track(out,[({"ambience":"rain","ambience_volume":.25},RATE),({"ambience":"desert_wind","ambience_volume":.2},RATE),({"ambience":"none","ambience_mode":"manual"},RATE)])
             with wave.open(str(out),"rb") as w:
                 self.assertEqual(w.getnframes(),RATE*3);values=array.array("h");values.frombytes(w.readframes(RATE*3))
             self.assertGreater(max(abs(v) for v in values[:RATE]),0)

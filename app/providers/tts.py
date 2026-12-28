@@ -8,15 +8,40 @@ from pathlib import Path
 from .common import run, ffmpeg, key, atomic_text
 from .. import config, voices
 
+# Speed multiplier, semitones, inter-phrase silence seconds, presence EQ dB.
+# These intentionally separate the dramatic profiles; no claim of neural emotion support.
 PROSODY = {
- "neutre":      (1.00,  0.0, 0.24,  0),
- "heureux":     (1.15,  3.5, 0.14,  4),
- "nerveux":     (1.28,  2.5, 0.08,  5),
- "triste":      (0.80, -3.5, 0.55, -5),
- "en_colere":   (1.18, -2.0, 0.12,  7),
- "tendu":       (0.88, -2.5, 0.45,  2),
- "sarcastique": (0.85,  2.0, 0.40,  3)
+ "neutre":      (1.00,  0.0, 0.22,  0),
+ "heureux":     (1.23,  4.5, 0.11,  5),
+ "nerveux":     (1.34,  4.0, 0.12,  7),
+ "triste":      (0.72, -4.5, 0.85, -6),
+ "en_colere":   (1.26, -3.2, 0.14,  9),
+ "tendu":       (0.79, -3.5, 0.72,  3),
+ "sarcastique": (0.78,  3.2, 0.55,  4)
 }
+def tempo_filters(value):
+    # FFmpeg atempo accepts 0.5–100, but chaining <=2 avoids dropped samples.
+    factors=[]
+    while value<.5: factors.append(.5);value/=.5
+    while value>2: factors.append(2);value/=2
+    factors.append(value)
+    return ",".join(f"atempo={f:.5f}" for f in factors)
+
+def expressive_filter(emotion,strength,pace,part,index):
+    speed,pitch,pause,eq=PROSODY[emotion]
+    strength=max(0,min(1,float(strength)))
+    # Small phrase contour variation (not random; reproducible with cache).
+    punctuation=part.rstrip().endswith(("!","?","؟"))
+    accent=(.7 if punctuation else (-.35 if index%2 else .25))*strength if emotion!="neutre" else 0
+    ratio=2**((pitch*strength+accent)/12)
+    tempo=max(.58,min(1.62,(1+(speed-1)*strength)*pace))
+    # Preserve headroom before EQ; shape presence and reported emotion.
+    gain={"heureux":1.5,"nerveux":1.0,"triste":-2.0,"en_colere":3.0,"tendu":-1.0,"sarcastique":.5,"neutre":0}[emotion]*strength
+    filt=f"aresample=48000,asetrate={round(48000*ratio)},aresample=48000,{tempo_filters(tempo/ratio)},volume=-4dB,equalizer=f=2500:t=q:w=1:g={eq*strength:.2f},volume={gain:.2f}dB,alimiter=limit=0.92:level=0:latency=1"
+    silence=.22+(pause-.22)*strength
+    if part.rstrip().endswith(("…","...","؟","?")): silence+=.16*strength
+    return filt,silence
+
 class TTSProvider(ABC):
     @abstractmethod
     def synthesize(self, text, language, speaker, emotion, output): ...
@@ -54,7 +79,7 @@ def duration(path):
 
 def audio_key(scene, language):
     selected=scene.get("voice") or voices.default_voice(language,scene["speaker"])
-    return key("tts-v3",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,selected,scene.get("audio_revision",""),
+    return key("tts-v4-expressive",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,selected,scene.get("audio_revision",""),
                {k:scene[k] for k in ("text","speaker","emotion","intensity","pace")})
 
 def make_audio(scene, language, folder):
@@ -65,10 +90,8 @@ def make_audio(scene, language, folder):
         return out,json.loads(info.read_text())
     provider=get_provider()
     if isinstance(provider,Piper): provider.voice=scene.get("voice") or None
-    speed,pitch,pause,eq=PROSODY[scene["emotion"]]
-    strength=scene["intensity"]; speed=(1+(speed-1)*strength)*scene["pace"]; ratio=2**(pitch*strength/12)
     pieces=[]
-    for sentence in re.split(r"(?<=[.!?…؟])\s+|\s+(?=[—–])",scene["text"]):
+    for sentence in re.split(r"(?<=[.!?…؟؛;:])\s+|\s+(?=[—–])",scene["text"]):
         words=sentence.split()
         pieces.extend(" ".join(words[i:i+35]) for i in range(0,len(words),35))
     tmp=folder/f"{tag}.tmp.wav"; cues=[]
@@ -80,7 +103,8 @@ def make_audio(scene, language, folder):
                 raw=folder/f"{tag}-raw.wav"; mod=folder/f"{tag}-mod.wav"
                 provider.synthesize(part,language,scene["speaker"],scene["emotion"],raw)
                 # Change pitch independently of tempo, then shape presence and pauses.
-                ffmpeg("-i",raw,"-af",f"aresample=48000,asetrate={round(48000*ratio)},aresample=48000,atempo={speed/ratio:.5f},equalizer=f=2500:t=q:w=1:g={eq*strength:.2f}","-ac","1","-c:a","pcm_s16le",mod)
+                filt,pause=expressive_filter(scene["emotion"],scene["intensity"],scene["pace"],part,i)
+                ffmpeg("-i",raw,"-af",filt,"-ac","1","-c:a","pcm_s16le",mod)
                 with wave.open(str(mod),"rb") as source:
                     frames=source.readframes(source.getnframes())
                 start=cursor; cursor+=len(frames)//2; dest.writeframes(frames)

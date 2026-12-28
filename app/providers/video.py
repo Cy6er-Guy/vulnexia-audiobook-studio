@@ -8,7 +8,7 @@ import wave
 from pathlib import Path
 from .common import ffmpeg, run, key, atomic_text
 from .tts import duration
-from .ambience import write_track
+from .ambience import write_track, speech_rms, resolve, dbfs
 from .. import config
 
 def timestamp(seconds, srt=False):
@@ -45,6 +45,33 @@ def make_clip(audio,image,folder,previous=None):
 def meta_escape(s):
     return str(s).replace("\\","\\\\").replace("=","\\=").replace(";","\\;").replace("#","\\#").replace("\n"," ").replace("\r"," ")
 
+MIX_VERSION=3
+
+def mix_tracks(narration,ambience,output,timeout=None):
+    run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-i",narration,"-i",ambience,
+         "-filter_complex","[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[a]",
+         "-map","[a]","-c:a","pcm_s16le",output],timeout=timeout or config.COMMAND_TIMEOUT)
+
+def preview_mix(scene,audio,folder):
+    """Bounded 30s voice+ambience preview; shared gain calculation and mixer."""
+    import tempfile
+    from .ambience import asset
+    name,volume=resolve(scene)
+    stamp=asset(name).stat().st_mtime_ns if name!="none" and volume else 0
+    tag=key("mix-preview-v3",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"))
+    out=folder/f"{tag}.wav"
+    if out.exists(): return out
+    with tempfile.TemporaryDirectory(dir=folder,prefix=".mix-preview-") as d:
+        d=Path(d);voice=d/"voice.wav";bed=d/"bed.wav";mixed=d/"mixed.wav";preview=d/"preview.wav"
+        with wave.open(str(audio),"rb") as a: raw=a.readframes(min(a.getnframes(),48000*30))
+        with wave.open(str(voice),"wb") as w:
+            w.setparams((1,2,48000,0,"NONE","not compressed"));w.writeframes(raw)
+        write_track(bed,[(scene,len(raw)//2,speech_rms(raw))])
+        mix_tracks(voice,bed,mixed)
+        ffmpeg("-i",mixed,"-af",f"loudnorm=I={float(os.getenv('LOUDNESS_LUFS','-16'))}:TP=-1.5:LRA=11","-ar","48000","-ac","1","-c:a","pcm_s16le",preview)
+        os.replace(preview,out)
+    return out
+
 class VideoProvider:
     def render(self,project,entries,folder,progress=lambda i:None):
         folder.mkdir(parents=True,exist_ok=True)
@@ -58,8 +85,8 @@ class VideoProvider:
                 for i,(scene,audio,image,scene_cues) in enumerate(entries):
                     clip,frames=make_clip(audio,image,folder,previous); clips.append(clip); previous=image
                     samples=round(frames/config.FPS*48000)
-                    timeline.append((scene,samples))
                     with wave.open(str(audio),"rb") as a: raw=a.readframes(a.getnframes())
+                    timeline.append((scene,samples,speech_rms(raw)))
                     w.writeframes(raw+b"\0\0"*max(0,samples-len(raw)//2))
                     start=cursor/48000; cursor+=samples; end=cursor/48000
                     cues.extend(dict(text=c["text"],start=start+c["start"],end=start+c["end"]) for c in scene_cues)
@@ -67,11 +94,13 @@ class VideoProvider:
                     progress(i+1)
             # Narration remains frame aligned. Only background ambience crossfades.
             source=combined
-            if any(s.get("ambience","none")!="none" and s.get("ambience_volume",.2)>0 for s,_ in timeline):
-                write_track(ambience,timeline)
-                run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-i",combined,"-i",ambience,
-                     "-filter_complex","[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1[a]",
-                     "-map","[a]","-c:a","pcm_s16le",mixed],timeout=config.JOB_TIMEOUT)
+            # Always resolve the actual scene policy, even for a pre-v3 project.
+            has_ambience=any(name!="none" and volume>0 for name,volume in (resolve(s) for s,_,_ in timeline))
+            mix_report=write_track(ambience,timeline) if has_ambience else [
+                {"scene_id":s["id"],"ambience":resolve(s)[0],"volume":resolve(s)[1],"voice_dbfs":dbfs(v),
+                 "ambience_dbfs":None,"relative_db":None} for s,_,v in timeline]
+            if has_ambience:
+                mix_tracks(combined,ambience,mixed,config.JOB_TIMEOUT)
                 source=mixed
             concat.write_text("".join(f"file '{p.name}'\n" for p in clips))
             metadata.write_text(";FFMETADATA1\n"+"title="+meta_escape(project["title"])+"\n"+"".join(
@@ -90,7 +119,7 @@ class VideoProvider:
             chapter_text="\n".join(f"{timestamp(c['start'])} {c['title']}" for c in chapters)
             atomic_text(folder/"chapters.txt",chapter_text+"\n")
             atomic_text(folder/"chapters.ffmeta",metadata.read_text())
-            atomic_text(folder/"metadata.json",json.dumps({"title":project["title"],"description":project["title"]+"\n\n"+chapter_text,"chapters":chapters,"duration_seconds":cursor/48000,"loudness_target":target},ensure_ascii=False,indent=2))
+            atomic_text(folder/"metadata.json",json.dumps({"title":project["title"],"description":project["title"]+"\n\n"+chapter_text,"chapters":chapters,"duration_seconds":cursor/48000,"loudness_target":target,"audio_mix":{"version":MIX_VERSION,"ambience_mixed":has_ambience,"scenes":mix_report}},ensure_ascii=False,indent=2))
             os.replace(temporary,final)
         finally:
             for p in (combined,concat,metadata,temporary,ambience,mixed): p.unlink(missing_ok=True)

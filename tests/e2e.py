@@ -29,11 +29,21 @@ def main():
     path="/api/projects/"+p["id"];req(path+"/analyze","POST");p=wait(path)
     assert [s["emotion"] for s in p["scenes"]]==["neutre","nerveux","heureux"]
     req(path+"/scenes/2/image","POST");p=wait(path);assert p["scenes"][1]["image_ready"]
-    for i,scene in enumerate(p["scenes"]):
-        body={k:scene[k] for k in ("text","speaker","emotion","intensity","pace","visual_prompt","voice","ambience","ambience_volume")}
-        body.update(ambience=["rain","suspense","fireplace"][i],ambience_volume=.25)
-        req(path+f"/scenes/{scene['id']}","PUT",body)
+    # Regression: analysis alone must assign an audible ambience. Do not manually
+    # populate all scenes, which masked the v2 silent-render bug.
+    assert all(s["ambience"]!="none" for s in p["scenes"])
+    req(path+"/prosody/auto","POST");p=req(path);assert p["scenes"][1]["intensity"]>=.9
+    req(path+"/ambience/auto","POST");p=req(path)
+    assert all(s["ambience"]=="auto" and s["effective_ambience"]!="none" for s in p["scenes"])
+    scene=p["scenes"][0]
+    body={k:scene[k] for k in ("text","speaker","emotion","intensity","pace","visual_prompt","voice","ambience","ambience_volume")}
+    body.update(ambience="rain",ambience_volume=.25)
+    req(path+f"/scenes/{scene['id']}","PUT",body)
     req(path+"/render","POST");p=wait(path);assert p["rendered"]
+    report=req(path+"/download/metadata.json")["audio_mix"]
+    assert report["version"]==3 and report["ambience_mixed"]
+    assert all(s["ambience_dbfs"] is not None and -20<s["relative_db"]<-5 for s in report["scenes"])
+    assert req(path+"/scenes/1/preview/mix",raw=True)[:4]==b"RIFF"
     with tempfile.TemporaryDirectory() as d:
         for name in ("video.mp4","subtitles.srt","chapters.txt","chapters.ffmeta","metadata.json"):
             (Path(d)/name).write_bytes(req(path+"/download/"+name,raw=True))
