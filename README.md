@@ -175,3 +175,5 @@ Les volumes SQLite, projets, cache et voix sont conservés. Ne pas utiliser `doc
 ## Mise à jour v3 — rendu immersif
 
 Après git pull, conserver .env et les volumes. Pour Gemini, ajouter explicitement LLM_PROVIDER=gemini (ou auto) et votre clé, puis docker compose up -d --build --force-recreate. Sans clé, les règles locales enrichies restent opérationnelles. Sur un ancien projet, « Recalibrer intensités » ajuste les valeurs existantes, « Ambiances auto » permet de remplacer les choix de fond, puis « Générer la vidéo » produit un nouveau MP4. Pour une nouvelle analyse Gemini complète, utiliser « Analyser » (confirmation requise, recrée les annotations). Les anciens exports ne sont pas retouchés automatiquement.
+
+Les workflows réussis mettent à disposition les MP4, SRT et rapports générés (échantillons français et arabe Piper) dans les artifacts GitHub Actions pendant 7 jours pour permettre une vérification à l’écoute.

@@ -7,7 +7,9 @@ import time
 import urllib.request
 from pathlib import Path
 import subprocess
+import shutil
 
+ARTIFACT_DIR=os.getenv("E2E_ARTIFACT_DIR")
 BASE=os.getenv("STUDIO_URL","http://127.0.0.1:8080")
 headers={"Content-Type":"application/json"}
 if os.getenv("STUDIO_PASSWORD"):
@@ -52,6 +54,9 @@ def main():
         a=next(s for s in probe["streams"] if s["codec_type"]=="audio")
         assert (v["width"],v["height"],v["r_frame_rate"],a["codec_name"])==(1920,1080,"30/1","aac")
         assert len(probe["chapters"])==3
+        if ARTIFACT_DIR:
+            target=Path(ARTIFACT_DIR)/"french";target.mkdir(parents=True,exist_ok=True)
+            for name in ("video.mp4","subtitles.srt","metadata.json"): shutil.copyfile(Path(d)/name,target/name)
     print("E2E OK with ambience",p["id"])
     if os.getenv("TEST_PIPER")=="piper":
         local=req("/api/voices/installed")["items"]
@@ -74,6 +79,10 @@ def main():
         body["voice"]=vid;req(ap+"/scenes/2","PUT",body)
         req(ap+"/render","POST");a=wait(ap);assert a["rendered"]
         assert a["scenes"][1]["voice"]==vid
-        assert req(ap+"/download/video.mp4",raw=True)
+        arabic=req(ap+"/download/video.mp4",raw=True);assert arabic
+        if ARTIFACT_DIR:
+            target=Path(ARTIFACT_DIR)/"arabic";target.mkdir(parents=True,exist_ok=True)
+            (target/"video.mp4").write_bytes(arabic)
+            for name in ("subtitles.srt","metadata.json"): (target/name).write_bytes(req(ap+"/download/"+name,raw=True))
         print("ARABIC PIPER AND VOICE INSTALL OK")
 if __name__=="__main__": main()

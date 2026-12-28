@@ -58,7 +58,7 @@ def preview_mix(scene,audio,folder):
     from .ambience import asset
     name,volume=resolve(scene)
     stamp=asset(name).stat().st_mtime_ns if name!="none" and volume else 0
-    tag=key("mix-preview-v3",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"))
+    tag=key("mix-preview-v3",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"),os.getenv("LOUDNESS_LUFS","-16"))
     out=folder/f"{tag}.wav"
     if out.exists(): return out
     with tempfile.TemporaryDirectory(dir=folder,prefix=".mix-preview-") as d:
