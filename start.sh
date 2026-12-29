@@ -3,9 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 compose_files=(-f docker-compose.yml)
-if docker network inspect vulnexia-audiobook-postiz-link >/dev/null 2>&1; then
-  compose_files+=(-f compose.postiz.yml)
-fi
 compose() { docker compose "${compose_files[@]}" "$@"; }
 case "${1:-up}" in
   up)
@@ -14,7 +11,9 @@ case "${1:-up}" in
       echo "Configure STUDIO_PASSWORD in .env, then run bash start.sh up."
       exit 1
     fi
+    bash scripts/prepare_postiz.sh
     bash scripts/prepare_workspace.sh
+    compose config --quiet
     compose up -d --build
     compose ps -a
     ;;
@@ -23,7 +22,9 @@ case "${1:-up}" in
       echo "Existing .env required. For a fresh install use bash start.sh up."
       exit 1
     fi
+    bash scripts/prepare_postiz.sh
     bash scripts/prepare_workspace.sh
+    compose config --quiet
     # Explicit migration to bundled Workspace; preserve all other env settings.
     # This operation never replaces the existing Studio password.
     backup=".env.before-workspace.$(date +%Y%m%d%H%M%S)"
@@ -33,14 +34,14 @@ case "${1:-up}" in
     printf '\nLLM_PROVIDER=workspace\nINSTALL_GOOGLE_AI=0\n' >> .env
     compose build workspace
     # Reuse previously built Studio images, with updated Python/JS source.
-    compose -f compose.source.yml up -d --no-build workspace
+    compose -f compose.source.yml up -d --no-build workspace postiz
     compose -f compose.source.yml up -d --no-build --force-recreate web worker autopilot
     compose ps -a
     compose exec -T worker python scripts/check_workspace_ai.py --health-only
     ;;
   prepare-workspace) bash scripts/prepare_workspace.sh "${2:-}" ;;
   status) compose ps -a ;;
-  logs) compose logs -f workspace worker ;;
+  logs) compose logs -f workspace worker autopilot postiz ;;
   check) compose exec -T worker python scripts/check_workspace_ai.py --health-only ;;
   test-ai) shift; compose exec -T worker python scripts/check_workspace_ai.py --multi "$@" ;;
   workspace-password) compose exec -T workspace cat /app/secrets/admin_password ;;

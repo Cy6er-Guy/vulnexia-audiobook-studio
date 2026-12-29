@@ -370,34 +370,38 @@ Le menu **Chaîne autonome** (`/autopilot`) permet de définir un thème de fict
 - Les créneaux sont espacés entre l'heure choisie et minuit, heure locale. Un créneau raté de plus de 45 minutes n'est pas rattrapé ; un rendu lent ne déclenche pas de rafale. Les incidents nécessitent une vérification puis une clôture dans l'historique. Une réponse de publication non confirmée n'est jamais renvoyée automatiquement.
 - Le bouton **Lancer un test local** ne publie jamais. Les modes Postiz sont brouillon et programmation automatique, avec autorisation explicite. Le statut « scheduled » confirme uniquement la création du post dans Postiz, pas son acceptation par YouTube. Contrôler le calendrier et les retours YouTube dans Postiz.
 
-### Postiz auto-hébergé et port personnalisé
+### Postiz intégré au même projet Compose
 
-Prévoir suffisamment d'espace disque et de RAM pour Postiz, PostgreSQL, Redis, Temporal et Elasticsearch, en plus du studio. Le serveur précédemment saturé doit être surveillé (`df -h /`, `docker system df`). Le script récupère la configuration officielle de Postiz dans un dossier ignoré par Git, crée une stack Compose distincte avec volumes séparés et un réseau privé partagé. Les ports Temporal ne sont pas publiés. Le port Postiz par défaut de cette intégration est **45678** (loopback).
+`bash start.sh up` initialise les secrets une seule fois puis démarre aussi Postiz, PostgreSQL, Redis, Temporal, PostgreSQL Temporal et Elasticsearch. Le port Postiz est **45678**, lié à 127.0.0.1 par défaut ; aucun port de base de données ni Temporal n'est publié. Le réseau privé dédié ne contient que les dépendances Postiz. Les volumes existants du Studio ne sont pas supprimés. Prévoir plusieurs Gio de stockage et de RAM supplémentaires ; contrôler `df -h /`, `free -h` et les logs avant utilisation. Le tag d'image Postiz officiel est configurable via `POSTIZ_IMAGE` (par défaut latest comme dans le Compose amont).
 
 ```bash
-# Depuis le répertoire du studio (Docker Compose récent, Git et OpenSSL requis).
-POSTIZ_PORT=45678 bash scripts/install_postiz.sh
-# Premier appel : crée postiz-stack/.env.audiobook ; configurer avant démarrage.
-nano postiz-stack/.env.audiobook
-bash scripts/install_postiz.sh
-# Accès local depuis le poste client par tunnel SSH :
+bash start.sh up
+docker compose ps -a
+docker compose logs --tail=100 postiz postiz-temporal
+# Accès depuis un poste client par tunnel SSH :
 # ssh -L 45678:127.0.0.1:45678 utilisateur@serveur
 ```
 
-Ouvrir http://localhost:45678 après tunnel. Pour YouTube, configurer les identifiants OAuth Google (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`) et l'URL de retour correspondant à votre URL Postiz, selon [la documentation YouTube Postiz](https://docs.postiz.com/providers/youtube). Pour l'accès distant, utiliser un reverse proxy HTTPS et régler `POSTIZ_PUBLIC_URL` en conséquence. Créer le premier compte Postiz en local puis passer `POSTIZ_DISABLE_REGISTRATION=true` et relancer l'installateur. Ne pas exposer un Postiz non configuré publiquement.
+Ouvrir http://localhost:45678 via le tunnel. Si vous avez utilisé l'ancien installateur, les anciens volumes appartiennent à un autre projet Compose : ils ne sont ni supprimés ni migrés automatiquement. Sauvegarder ces données et arrêter l'ancien projet avant d'utiliser le même port ; la nouvelle stack possède une base séparée. Ne jamais utiliser `down -v` pour une mise à jour.
 
-Relier la chaîne une fois dans Postiz, copier la clé API de Postiz (pas la clé Google) dans le fichier `.env` du studio, et garder le fichier privé :
+Pour YouTube, configurer dans .env les identifiants OAuth Google (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`) et les URI de redirection correspondant à l'URL de Postiz, selon [la documentation officielle](https://docs.postiz.com/self-host/providers/youtube). Pour un accès distant, utiliser un reverse proxy HTTPS, ajuster `POSTIZ_PUBLIC_URL` (et `POSTIZ_PORT` si nécessaire). Créer le premier compte en local, puis passer `POSTIZ_DISABLE_REGISTRATION=true` et relancer. Le script refuse un bind public avec inscription ouverte.
+
+Connecter la chaîne dans Postiz et copier sa clé API dans .env du Studio :
 
 ```dotenv
 POSTIZ_API_URL=http://postiz:5000/api/public/v1
 POSTIZ_API_KEY=VOTRE_CLE_PRIVEE
 ```
-
 ```bash
 bash start.sh up
-# Le script détecte le réseau Postiz et relie web/worker.
 ```
 
-Dans la page Chaîne autonome, charger les chaînes, sélectionner l'identifiant YouTube, enregistrer en mode local, lancer un test, puis essayer un brouillon non répertorié avant d'activer la publication récurrente. Le mode local fonctionne sans installer Postiz. La clé n'est pas exposée par le GUI. Ne jamais committer .env, les identifiants OAuth ni les volumes.
+Ouvrir /autopilot, créer les chaînes, renseigner l'intégration YouTube pour chacune et tester en local, puis en brouillon. Une intégration Postiz ne peut être assignée à deux configurations de publication. Les histoires, préférences, créneaux et incidents sont isolés par chaîne ; une seule production est active globalement pour ménager le CPU. Les anciennes préférences sont conservées dans « Chaîne principale ».
+
+### Miniatures, SEO et stratégie
+
+Le Studio extrait une image de la vidéo validée, compose une miniature JPEG avec titre (1280×720 ou 720×1280), et demande à Workspace des métadonnées SEO cohérentes avec le texte. Un résultat mal formé utilise un titre et des mots-clés déterministes. Les miniatures et métadonnées sont consultables dans l'historique, envoyées à Postiz pour les vidéos classiques. Les Shorts ont une miniature locale ; la plateforme peut ne pas accepter de miniature personnalisée via API. L'acceptation de l'image côté YouTube dépend également du compte et de la configuration Postiz. Les métriques de publication sont collectées via /analytics/post/:id périodiquement, avec un budget de 4 requêtes par passage et 6 h entre mesures d'un post. Les vues non disponibles ne sont jamais présentées comme zéro. La stratégie facultative compare les médianes de vues/jour des vidéos âgées de 2 à 14 jours, au moins 2 par format, avec un écart >25% ; en mode « Les deux » elle favorise le format recommandé deux cycles sur trois, conserve un cycle d'exploration, et n'augmente jamais fréquence ou visibilité. Les données ne prouvent pas de causalité.
+
+Les tendances publiques sont facultatives : configurer `YOUTUBE_DATA_API_KEY` (YouTube Data API v3) dans .env pour afficher les listes de vidéos populaires par région. Aucun scraping et aucune copie des vidéos ou de leurs titres. Ce tableau informe l'utilisateur ; l'adaptation automatique repose sur les performances de sa propre chaîne. Aucune garantie de monétisation.
 
 Tests : `python -m unittest discover -s tests -p 'test_*.py'`. La recette réelle Postiz/YouTube nécessite une chaîne et un OAuth configurés ; les tests locaux ne publient rien.

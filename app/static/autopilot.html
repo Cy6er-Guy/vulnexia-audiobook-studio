@@ -1,23 +1,55 @@
-<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chaîne autonome · VULNEXIA</title><link rel="stylesheet" href="/static/style.css"><style>
-main{max-width:1100px;margin:auto;padding:36px 24px}.autogrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px}.wide{grid-column:1/-1}.run{padding:18px;margin:12px 0;border:1px solid #39434e;border-radius:12px}.run p{overflow-wrap:anywhere}.autolink{color:#70d7c6}input[type=checkbox]{width:auto}label{display:block}button{margin:5px 5px 5px 0}.notice{white-space:pre-wrap}
-</style></head><body><main><header><a class="autolink" href="/">◆ VULNEXIA · Studio</a><span>CPU · AUTOMATISATION</span></header>
-<h1>Chaîne autonome</h1><p>Configurez votre programmation. Le studio écrit, illustre, rend, vérifie et transmet les vidéos à Postiz selon vos préférences.</p>
-<form id="settings"><div class="autogrid">
-<label class="wide">Thème / univers des histoires originales<textarea name="topic" rows="3" maxlength="500" required placeholder="Ex. contes fantastiques originaux, mystères fictifs…"></textarea></label>
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chaînes autonomes · VULNEXIA</title><link rel="stylesheet" href="/static/autopilot.css?v=2"><script src="/static/autopilot.js?v=2" defer></script></head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="/">◆ <span>VULNEXIA<small>AUDIOBOOK STUDIO</small></span></a>
+  <a class="nav" href="/">← Studio de création</a>
+  <a class="nav selected" href="/autopilot">◈ Chaînes autonomes</a>
+  <a class="nav" href="#performance">↗ Performances</a>
+  <a class="nav" href="#history">▤ Historique des productions</a>
+  <div class="side-footer"><span class="indicator"></span> Production CPU</div>
+</aside>
+<main>
+<header class="topbar"><span>STUDIO / AUTOMATISATION</span><span id="postiz-status" class="pill">Postiz · vérification…</span></header>
+<div class="hero"><div><h1>Chaînes autonomes</h1><p>Configurez votre chaîne, puis laissez le studio produire et programmer ses vidéos originales.</p></div><div class="actions"><a class="button secondary" id="postiz-link" href="http://localhost:45678" target="_blank" rel="noopener">Ouvrir Postiz ↗</a><button type="button" id="new" class="primary">＋ Nouvelle chaîne</button></div></div>
+<div class="channelbar"><label for="campaign">Chaîne active</label><select id="campaign" aria-label="Choisir une chaîne"></select><span id="campaign-state" class="pill">Chargement…</span></div>
+<section class="metrics" aria-label="Indicateurs"><article><span>Publications / jour</span><strong id="daily">—</strong><small>Objectif configuré</small></article><article><span>Productions validées</span><strong id="validated">—</strong><small>Historique récent</small></article><article><span>Posts transmis</span><strong id="scheduled">—</strong><small>Confirmés par Postiz</small></article><article><span>Vues mesurées</span><strong id="views">—</strong><small id="views-detail">Aucune donnée reçue</small></article></section>
+<div class="workflow"><span>Scénario IA</span><i>→</i><span>Scènes & voix</span><i>→</i><span>Rendu vidéo</span><i>→</i><span>Miniature & SEO</span><i>→</i><span>Validation</span><i>→</i><span>Postiz</span></div>
+<div id="notice" role="status" hidden></div>
+<form id="settings">
+<section class="panel"><div class="panel-title"><div><h2>Identité éditoriale</h2><p>Choisissez le contenu et l'univers visuel de cette chaîne.</p></div></div>
+<div class="fields">
+<label>Nom de la chaîne<input name="name" required maxlength="80"></label>
 <label>Langue<select name="language"><option value="fr">Français</option><option value="en">English</option><option value="ar">العربية</option></select></label>
-<label>Style graphique<select name="style"><option value="cinematic">Cinématique illustré</option><option value="watercolor">Aquarelle</option><option value="noir">Noir contrasté</option><option value="minimal">Minimaliste</option></select></label>
-<label>Formats<select name="format"><option value="long">Vidéos classiques (16:9)</option><option value="short">Shorts (9:16)</option><option value="both">Vidéo et Shorts indépendants</option><option value="derived">Vidéo + Short extrait de celle-ci</option></select></label>
-<label>Durée classique (secondes)<input name="long_seconds" type="number" min="60" max="1800" required></label>
-<label>Durée Short (secondes)<input name="short_seconds" type="number" min="15" max="60" required></label>
-<label>Publications par jour<input name="frequency" type="number" min="1" max="12" required></label>
-<label>Heure de début (0–23)<input name="start_hour" type="number" min="0" max="23" required></label>
-<label>Fuseau horaire<input name="timezone" required></label>
-<label>Mode<select name="publication"><option value="local">Validation locale, aucune publication</option><option value="draft">Brouillons Postiz</option><option value="automatic">Programmation automatique Postiz</option></select></label>
-<label>Chaîne YouTube (identifiant Postiz)<input name="channel" list="channels"><datalist id="channels"></datalist><button type="button" id="load">Charger les chaînes</button></label>
+<label class="wide">Thème des histoires originales<textarea name="topic" required maxlength="500" rows="3" placeholder="Ex. contes fantastiques, aventures et mystères fictifs…"></textarea></label>
+<fieldset class="wide"><legend>Style graphique</legend><div class="choice-grid">
+<label class="choice"><input type="radio" name="style" value="cinematic"><span class="style-sample cinematic"></span><strong>Cinématique</strong><small>Illustration contrastée</small></label>
+<label class="choice"><input type="radio" name="style" value="watercolor"><span class="style-sample watercolor"></span><strong>Aquarelle</strong><small>Couleurs douces</small></label>
+<label class="choice"><input type="radio" name="style" value="noir"><span class="style-sample noir"></span><strong>Noir</strong><small>Monochrome dramatique</small></label>
+<label class="choice"><input type="radio" name="style" value="minimal"><span class="style-sample minimal"></span><strong>Minimaliste</strong><small>Formes stylisées</small></label>
+</div></fieldset></div>
+</section>
+<section class="panel"><div class="panel-title"><div><h2>Formats et calendrier</h2><p>Un créneau correspond à une publication ; les rendus CPU restent séquentiels.</p></div></div>
+<fieldset><legend>Format des vidéos</legend><div class="choice-grid formats">
+<label class="choice"><input type="radio" name="format" value="long"><span class="format-icon landscape"></span><strong>Classique</strong><small>16:9 horizontal</small></label>
+<label class="choice"><input type="radio" name="format" value="short"><span class="format-icon portrait"></span><strong>Shorts</strong><small>9:16 vertical</small></label>
+<label class="choice"><input type="radio" name="format" value="both"><span class="format-icon dual"></span><strong>Les deux</strong><small>Histoires indépendantes</small></label>
+<label class="choice"><input type="radio" name="format" value="derived"><span class="format-icon dual"></span><strong>Vidéo + extrait</strong><small>Short tiré de la vidéo</small></label>
+</div></fieldset>
+<div class="fields spacing"><label id="long-field">Durée classique (secondes)<input name="long_seconds" type="number" min="60" max="1800" required></label><label id="short-field">Durée Short (secondes)<input name="short_seconds" type="number" min="15" max="60" required></label><label>Publications par jour<input name="frequency" type="number" min="1" max="12" required></label><label>Heure de première publication<input name="start_hour" type="number" min="0" max="23" required></label><label>Fuseau horaire<input name="timezone" required></label><div><span class="field-label">Volume théorique</span><div class="estimate"><strong id="estimate">—</strong> publications / semaine</div></div></div>
+<label class="toggle"><input name="adaptive" type="checkbox"><div><strong>Adaptation automatique</strong><small>En mode « Les deux », privilégie le format observé le plus performant après suffisamment de données. Ne modifie jamais la fréquence ni la visibilité.</small></div></label>
+</section>
+<section class="panel"><div class="panel-title"><div><h2>Publication et contrôles</h2><p>Le mode local ne transmet aucune publication. La visibilité publique reste un choix explicite.</p></div><span class="pill">Postiz</span></div>
+<div class="fields"><label>Mode de publication<select name="publication"><option value="local">Production locale uniquement</option><option value="draft">Brouillons Postiz</option><option value="automatic">Programmation automatique</option></select></label>
+<label>Chaîne YouTube connectée<div class="input-group"><input name="channel" list="channels" placeholder="Identifiant Postiz"><datalist id="channels"></datalist><button type="button" id="load">Charger</button></div></label>
 <label>Visibilité<select name="visibility"><option value="unlisted">Non répertoriée</option><option value="private">Privée</option><option value="public">Publique</option></select></label>
-<label>Destiné aux enfants ?<select name="kids"><option value="no">Non</option><option value="yes">Oui</option></select></label>
-<label class="wide"><input name="approved" type="checkbox"> J'autorise la transmission des vidéos à la chaîne Postiz sélectionnée selon le mode choisi.</label>
-<label class="wide"><input name="enabled" type="checkbox"> Activer les cycles récurrents</label>
-</div><button class="primary">Enregistrer la configuration</button><button type="button" id="preview">Lancer un test local</button></form>
-<p id="notice" class="notice" role="status"></p><h2>Historique des cycles</h2><div id="runs"></div>
-<script src="/static/autopilot.js" defer></script></main></body></html>
+<label>Destiné aux enfants ?<select name="kids"><option value="no">Non</option><option value="yes">Oui</option></select></label></div>
+<label class="toggle"><input name="approved" type="checkbox"><div><strong>Autoriser les envois à Postiz</strong><small>Pour cette chaîne et le mode choisis.</small></div></label>
+<label class="toggle"><input name="enabled" type="checkbox"><div><strong>Activer les cycles récurrents</strong><small>Les incidents bloquent la chaîne jusqu'à vérification.</small></div></label>
+<div class="actions bottom-actions"><button class="primary" type="submit">Enregistrer la chaîne</button><button type="button" id="preview">Lancer un test local</button></div>
+</section></form>
+<section id="performance" class="panel"><div class="panel-title"><div><h2>Performances & stratégie</h2><p>Statistiques des publications mesurées via Postiz, par chaîne.</p></div></div>
+<div class="performance-grid"><div><h3>Vues par jour (médiane)</h3><div id="chart" class="chart"></div><p id="recommendation" class="muted"></p></div><div><h3>Tendances publiques YouTube</h3><div class="input-group"><select id="region" aria-label="Région"><option>FR</option><option>US</option><option>GB</option><option>DE</option><option>SA</option></select><button id="trends" type="button">Consulter</button></div><div id="trendlist" class="muted">Données disponibles avec une clé YouTube Data API facultative.</div></div></div></section>
+<section class="panel" id="history"><div class="panel-title"><div><h2>Historique de production</h2><p>Contrôlez les vidéos, les miniatures, les métadonnées et les incidents.</p></div></div><div id="runs" class="runs"></div></section>
+<footer>VULNEXIA · Production originale · Traitement CPU</footer>
+</main></body></html>

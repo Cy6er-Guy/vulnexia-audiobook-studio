@@ -222,12 +222,30 @@ from .postiz import Postiz
 def autopilot_page(): return FileResponse(static/"autopilot.html")
 
 @app.get("/api/autopilot")
-def autopilot_state():
-    return {"settings":autopilot.settings(),"runs":autopilot.history()}
+def autopilot_state(campaign:str="default"):
+    from .editorial import insight
+    rows=autopilot.history(100,campaign)
+    current=autopilot.settings(campaign)
+    return {"settings":current,"runs":rows,"campaigns":autopilot.campaigns(),
+            "insights":insight([r for r in autopilot.history(1000,campaign) if r["settings"].get("channel")==current["channel"]]),"postiz_configured":bool(os.getenv("POSTIZ_API_KEY")),
+            "postiz_port":os.getenv("POSTIZ_PORT","45678"),"postiz_url":os.getenv("POSTIZ_PUBLIC_URL","http://localhost:45678")}
+
+@app.post("/api/autopilot/campaigns",status_code=201)
+def autopilot_campaign(body:autopilot.Settings):
+    return autopilot.create_campaign(body.name)
+
+@app.get("/api/autopilot/trends")
+def autopilot_trends(region:str="FR"):
+    import re
+    from .trends import popular
+    if not re.fullmatch("[A-Z]{2}",region): raise HTTPException(400,"Région invalide.")
+    try: return popular(region)
+    except Exception: raise HTTPException(502,"Tendances YouTube indisponibles.")
 
 @app.put("/api/autopilot")
-def autopilot_save(body:autopilot.Settings):
-    try: return autopilot.save(body)
+def autopilot_save(body:autopilot.Settings,campaign:str="default"):
+    try: return autopilot.save(body,campaign)
+    except (ValueError, KeyError) as exc: raise HTTPException(400,str(exc)[:250])
     except Exception: raise HTTPException(400,"Configuration invalide : thème, fuseau, chaîne, autorisation ou accès Postiz.")
 
 @app.get("/api/autopilot/channels")
@@ -238,11 +256,11 @@ def autopilot_channels():
     except Exception: raise HTTPException(502,"Impossible de lire les chaînes Postiz.")
 
 @app.post("/api/autopilot/preview",status_code=202)
-def autopilot_preview():
+def autopilot_preview(campaign:str="default"):
     import uuid, datetime
-    s=autopilot.settings()
+    s=autopilot.settings(campaign)
     if not s["topic"].strip(): raise ValueError("Enregistrer un thème.")
-    r=autopilot.reserve(s,"preview:"+uuid.uuid4().hex,datetime.datetime.now(autopilot.UTC),preview=True)
+    r=autopilot.reserve(s,"preview:"+uuid.uuid4().hex,datetime.datetime.now(autopilot.UTC),preview=True,campaign=campaign)
     if not r: raise HTTPException(409,"Un cycle est actif ou attend votre vérification.")
     return r
 
@@ -259,3 +277,12 @@ def autopilot_video(ident:str):
     path=db.root(r["project"])/"output"/r["artifact"]
     if not path.is_file(): raise HTTPException(404,"Vidéo indisponible.")
     return FileResponse(path,filename="short.mp4" if r["kind"]!="long" else "video.mp4")
+
+
+@app.get("/api/autopilot/{ident}/thumbnail")
+def autopilot_thumbnail(ident:str):
+    r=next((x for x in autopilot.history(1000) if x["id"]==ident),None)
+    if not r or not r.get("thumbnail"): raise HTTPException(404,"Miniature indisponible.")
+    path=db.root(r["project"])/"output"/r["thumbnail"]
+    if not path.is_file(): raise HTTPException(404,"Miniature indisponible.")
+    return FileResponse(path,media_type="image/jpeg")

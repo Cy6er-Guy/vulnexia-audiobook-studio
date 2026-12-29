@@ -1,9 +1,2 @@
-services:
-  web:
-    networks: [default, postiz-link]
-  worker:
-    networks: [default, postiz-link]
-networks:
-  postiz-link:
-    external: true
-    name: vulnexia-audiobook-postiz-link
+# Compatibility with old commands: Postiz is now built into docker-compose.yml.
+services: {}

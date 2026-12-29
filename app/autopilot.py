@@ -24,6 +24,8 @@ BLOCK={"failed","review","uncertain"}
 STYLES={"cinematic":"cinematic illustrated story", "watercolor":"soft watercolor illustration",
         "noir":"high contrast noir illustration", "minimal":"minimal graphic illustration"}
 class Settings(BaseModel):
+    name:str=Field("Chaîne principale",min_length=1,max_length=80)
+    adaptive:bool=False
     enabled:bool=False
     topic:str=Field("",max_length=500)
     language:Literal["fr","en","ar"]="fr"
@@ -43,15 +45,34 @@ class Settings(BaseModel):
 def tables(c):
     c.execute("CREATE TABLE IF NOT EXISTS auto_settings (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS auto_runs (id TEXT PRIMARY KEY, slot TEXT UNIQUE, updated REAL, body TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS auto_campaigns (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
     c.commit()
 
-def settings():
+def settings(campaign="default"):
     with db.connection() as c:
         tables(c)
-        r=c.execute("SELECT body FROM auto_settings WHERE id=1").fetchone()
-        return json.loads(r[0]) if r else Settings().model_dump()
+        r=(c.execute("SELECT body FROM auto_settings WHERE id=1").fetchone() if campaign=="default"
+           else c.execute("SELECT body FROM auto_campaigns WHERE id=?",(campaign,)).fetchone())
+        if not r and campaign!="default": raise KeyError(campaign)
+        return Settings.model_validate(json.loads(r[0]) if r else {}).model_dump()
 
-def save(s):
+def campaigns():
+    first={"id":"default","settings":settings()}
+    with db.connection() as c:
+        tables(c)
+        return [first]+[{"id":r[0],"settings":Settings.model_validate_json(r[1]).model_dump()}
+                        for r in c.execute("SELECT id,body FROM auto_campaigns ORDER BY rowid")]
+
+def create_campaign(name):
+    ident=uuid.uuid4().hex
+    with db.connection() as c:
+        tables(c)
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT COUNT(*) FROM auto_campaigns").fetchone()[0]>=19: raise ValueError("20 chaînes maximum.")
+        c.execute("INSERT INTO auto_campaigns VALUES (?,?)",(ident,Settings(name=name).model_dump_json()))
+    return {"id":ident,"settings":settings(ident)}
+
+def save(s,campaign="default"):
     ZoneInfo(s.timezone)
     if s.enabled and not s.topic.strip(): raise ValueError("Indiquer un thème original.")
     if s.publication!="local":
@@ -59,13 +80,23 @@ def save(s):
         Postiz()
     with db.connection() as c:
         tables(c)
-        c.execute("INSERT OR REPLACE INTO auto_settings VALUES (1,?)",(s.model_dump_json(),))
+        c.execute("BEGIN IMMEDIATE")
+        if s.publication!="local":
+            other=[("default",r[0]) for r in c.execute("SELECT body FROM auto_settings WHERE id=1")]
+            other += list(c.execute("SELECT id,body FROM auto_campaigns"))
+            if any(k!=campaign and json.loads(b).get("channel")==s.channel and json.loads(b).get("publication")!="local" for k,b in other):
+                raise ValueError("Cette intégration Postiz est déjà affectée à une chaîne.")
+        if campaign=="default":
+            c.execute("INSERT OR REPLACE INTO auto_settings VALUES (1,?)",(s.model_dump_json(),))
+        elif c.execute("UPDATE auto_campaigns SET body=? WHERE id=?",(s.model_dump_json(),campaign)).rowcount!=1:
+            raise KeyError(campaign)
     return s.model_dump()
 
-def history(limit=100):
+def history(limit=100,campaign=None):
     with db.connection() as c:
         tables(c)
-        return [json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs ORDER BY rowid DESC LIMIT ?",(limit,))]
+        if campaign is None: return [json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs ORDER BY rowid DESC LIMIT ?",(limit,))]
+        return [json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs WHERE COALESCE(json_extract(body,'$.campaign'),'default')=? ORDER BY rowid DESC LIMIT ?",(campaign,limit))]
 
 def update(ident, **kwargs):
     with db.connection() as c:
@@ -85,21 +116,29 @@ def slots(s,now):
             for i in range(s["frequency"])]
 
 def format_for(s, rows):
-    successes=[r for r in rows if not r.get("preview") and r["state"] in {"validated","scheduled","draft"} and r["settings"]["format"]==s["format"]]
-    if s["format"]=="both": return ("short" if successes and successes[0]["kind"]=="long" else "long"),None
+    successes=[r for r in rows if not r.get("preview") and r["state"] in {"validated","scheduled","draft"} and r["settings"]["format"]==s["format"] and r["settings"].get("channel")==s.get("channel")]
+    if s["format"]=="both":
+        from .editorial import insight
+        preferred=insight(successes)["recommendation"] if s.get("adaptive") else None
+        if preferred and len(successes)%3!=2: return preferred,None
+        if preferred: return ("short" if preferred=="long" else "long"),None
+        return ("short" if successes and successes[0]["kind"]=="long" else "long"),None
     if s["format"]=="derived" and successes and successes[0]["kind"]=="long":
         return "derived",successes[0]["project"]
     return ("short" if s["format"]=="short" else "long"),None
 
-def reserve(s,slot,when,preview=False):
+def reserve(s,slot,when,preview=False,campaign="default"):
     with db.connection() as c:
         tables(c); c.execute("BEGIN IMMEDIATE")
         rows=[json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs ORDER BY rowid DESC")]
-        if any(r["state"] in ACTIVE|BLOCK for r in rows): return None
+        if any(r["state"] in ACTIVE for r in rows): return None
+        rows=[r for r in rows if r.get("campaign","default")==campaign]
+        if any(r["state"] in BLOCK for r in rows): return None
+        if campaign!="default": slot=campaign+":"+slot
         if c.execute("SELECT 1 FROM auto_runs WHERE slot=?",(slot,)).fetchone(): return None
         kind,parent=format_for(s,rows)
         ident=uuid.uuid4().hex
-        r={"id":ident,"slot":slot,"date":when.isoformat(),"state":"queued","kind":kind,
+        r={"id":ident,"campaign":campaign,"slot":slot,"date":when.isoformat(),"state":"queued","kind":kind,
            "parent":parent,"preview":preview,"settings":dict(s,publication="local") if preview else s,"created":time.time()}
         c.execute("INSERT INTO auto_runs VALUES (?,?,?,?)",(ident,slot,time.time(),json.dumps(r)))
     try:
@@ -124,11 +163,35 @@ def reconcile():
 
 def tick(now=None):
     reconcile()
-    s=settings()
-    if not s["enabled"]: return
     now=now or dt.datetime.now(UTC)
-    due=[(slot,t) for slot,t in slots(s,now) if t<=now and now-t<dt.timedelta(minutes=45)]
-    if due: reserve(s,*due[-1])
+    pending=[]
+    for c in campaigns():
+        s=c["settings"]
+        if not s["enabled"]: continue
+        due=[(slot,t) for slot,t in slots(s,now) if t<=now and now-t<dt.timedelta(minutes=45)]
+        if due: pending.append((due[-1][1],c["id"],s,due[-1][0]))
+    last={c["id"]:0 for c in campaigns()}
+    for r in history(1000):
+        k=r.get("campaign","default")
+        last[k]=max(last.get(k,0),r.get("created",0))
+    for when,ident,s,slot in sorted(pending,key=lambda x:(x[0],last.get(x[1],0),x[1])):
+        if reserve(s,slot,when,campaign=ident): break
+
+def collect_metrics(limit=4):
+    from .editorial import extract_metrics
+    if not os.getenv("POSTIZ_API_KEY"): return
+    now=time.time()
+    rows=[r for r in history(1000) if r["state"]=="scheduled" and r.get("post_id")
+          and now-r.get("metrics_checked",0)>21600]
+    rows.sort(key=lambda r:r.get("metrics_checked",0))
+    client=Postiz()
+    for r in rows[:limit]:
+        try:
+            values=extract_metrics(client.analytics(r["post_id"]))
+            if values: update(r["id"],metrics=values,metrics_checked=now,metrics_status="ok")
+            else: update(r["id"],metrics_checked=now,metrics_status="unavailable")
+        except Exception:
+            update(r["id"],metrics_checked=now,metrics_status="unavailable")
 
 def write_script(s,seconds):
     client=WorkspaceClient()
@@ -183,7 +246,7 @@ def execute(ident):
     from .providers.video import VideoProvider
     r=next((x for x in history(1000) if x["id"]==ident),None)
     if not r or r["state"]!="queued": return
-    s=r["settings"]; short=r["kind"]!="long"; target=s["short_seconds"] if short else s["long_seconds"]
+    s=Settings.model_validate(r["settings"]).model_dump(); campaign=r.get("campaign","default"); short=r["kind"]!="long"; target=s["short_seconds"] if short else s["long_seconds"]
     try:
         update(ident,state="generating")
         if shutil.disk_usage(config.DATA).free<2*1024**3: raise ValueError("Espace disque insuffisant (2 Gio minimum)")
@@ -222,19 +285,28 @@ def execute(ident):
             vertical(source,artifact,start,end)
         update(ident,state="validating",project=p["id"],artifact=artifact.name)
         report=validate(artifact,target,short); update(ident,report=report)
-        current=settings()
+        from .editorial import metadata, thumbnail
+        seo_project=p
+        if r["kind"]=="derived":
+            excerpt=" ".join(scene["text"] for scene,chapter in zip(p.get("scenes",[]),chapters)
+                             if chapter["start"]>=start and chapter["end"]<=end)
+            if excerpt: seo_project=dict(p,text=excerpt)
+        seo=metadata(seo_project,s,short)
+        thumb=folder/("thumbnail-"+ident+".jpg")
+        thumbnail(artifact,thumb,seo["title"],short)
+        update(ident,seo=seo,thumbnail=thumb.name)
+        current=settings(campaign)
         if s["publication"]=="local" or not current["enabled"] or current!=s:
             update(ident,state="validated"); return
         client=Postiz()
         update(ident,state="uploading")
         media=client.upload(artifact)
-        if settings()!=s: update(ident,state="validated"); return
+        cover=client.upload(thumb) if not short else None
+        if settings(campaign)!=s: update(ident,state="validated"); return
         update(ident,state="publishing")
         # Never schedule in the past; allow Postiz a minimum lead time.
         date=max(dt.datetime.fromisoformat(r["date"]),dt.datetime.now(UTC)+dt.timedelta(minutes=5))
-        title=p["title"]+(" #Shorts" if short else "")
-        description=f"{p['title']}\nHistoire originale générée et illustrée avec assistance IA."
-        post_id=client.publish(s,media,title,description,date.isoformat())
+        post_id=client.publish(s,media,seo["title"],seo["description"],date.isoformat(),tags=seo["tags"],thumbnail=cover)
         update(ident,state="draft" if s["publication"]=="draft" else "scheduled",post_id=post_id,publication_date=date.isoformat())
     except Exception as exc:
         latest=next((x for x in history(1000) if x["id"]==ident),r)
@@ -245,8 +317,13 @@ def execute(ident):
 
 def main():
     logging.basicConfig(level=logging.INFO)
+    last_metrics=0
     while True:
-        try: tick()
+        try:
+            tick()
+            if time.monotonic()-last_metrics>300:
+                last_metrics=time.monotonic()
+                collect_metrics()
         except Exception: log.exception("Autopilot scheduler")
         time.sleep(20)
 

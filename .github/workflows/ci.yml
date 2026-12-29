@@ -55,6 +55,8 @@ jobs:
           cp -a tests/workspace_fixture workspace-build-context
           sed -i 's/STUDIO_PASSWORD=$/STUDIO_PASSWORD=ci-test-only/' .env
           docker compose config --quiet
+          docker compose config --services | grep -Fx postiz
+          docker compose config --services | grep -Fx postiz-temporal
           docker compose up -d --build --wait workspace
           docker compose build worker
           docker compose run --rm --no-deps worker python scripts/check_workspace_ai.py --health-only
@@ -62,3 +64,16 @@ jobs:
           docker compose run --rm --no-deps worker python scripts/check_workspace_ai.py --health-only
       - if: always()
         run: docker compose logs --no-color && docker compose down -v
+
+  autopilot-layout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install playwright pydantic pillow
+          python -m playwright install --with-deps chromium
+          PYTHONPATH=. python tests/check_autopilot_layout.py

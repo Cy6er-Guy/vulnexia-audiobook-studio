@@ -9,6 +9,7 @@ x-common: &common
     DATA_DIR: /data
     MODELS_DIR: /models
     REDIS_URL: redis://valkey:6379/0
+    POSTIZ_API_URL: "${POSTIZ_API_URL:-http://postiz:5000/api/public/v1}"
   volumes:
     - studio-data:/data
     - voices:/models
@@ -36,6 +37,7 @@ services:
       DATA_DIR: /data
       MODELS_DIR: /models
       REDIS_URL: redis://valkey:6379/0
+      POSTIZ_API_URL: "${POSTIZ_API_URL:-http://postiz:5000/api/public/v1}"
       WORKSPACE_API_URL: https://workspace:55662/api/v1
       WORKSPACE_TOKEN_FILE: /run/workspace/api_token
       WORKSPACE_CA_FILE: /run/workspace/ca.pem
@@ -124,6 +126,132 @@ services:
     cpus: 4
     mem_limit: 5g
     restart: unless-stopped
+  # Postiz and Temporal share this Compose project; no fixed container names.
+  postiz:
+    image: ${POSTIZ_IMAGE:-ghcr.io/gitroomhq/postiz-app:latest}
+    restart: unless-stopped
+    ports:
+      - "${POSTIZ_BIND_IP:-127.0.0.1}:${POSTIZ_PORT:-45678}:5000"
+    environment:
+      MAIN_URL: "${POSTIZ_PUBLIC_URL:-http://localhost:45678}"
+      FRONTEND_URL: "${POSTIZ_PUBLIC_URL:-http://localhost:45678}"
+      NEXT_PUBLIC_BACKEND_URL: "${POSTIZ_PUBLIC_URL:-http://localhost:45678}/api"
+      BACKEND_INTERNAL_URL: http://localhost:3000
+      JWT_SECRET: "${POSTIZ_JWT:-}"
+      DATABASE_URL: "postgresql://postiz-user:${POSTIZ_DB_PASSWORD:-}@postiz-postgres:5432/postiz-db-local"
+      REDIS_URL: redis://postiz-redis:6379
+      TEMPORAL_ADDRESS: postiz-temporal:7233
+      IS_GENERAL: "true"
+      DISABLE_REGISTRATION: "${POSTIZ_DISABLE_REGISTRATION:-false}"
+      RUN_CRON: "true"
+      STORAGE_PROVIDER: local
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+      YOUTUBE_CLIENT_ID: "${YOUTUBE_CLIENT_ID:-}"
+      YOUTUBE_CLIENT_SECRET: "${YOUTUBE_CLIENT_SECRET:-}"
+      API_LIMIT: "30"
+    volumes:
+      - postiz-config:/config
+      - postiz-uploads:/uploads
+    networks: [default, postiz-private]
+    mem_limit: ${POSTIZ_MEMORY:-2g}
+    healthcheck:
+      test: ["CMD", "node", "-e", "const r=require('http').get('http://localhost:5000/',res=>process.exit(res.statusCode<500?0:1));r.on('error',()=>process.exit(1));r.setTimeout(4000,()=>{r.destroy();process.exit(1)})"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      postiz-postgres:
+        condition: service_healthy
+      postiz-redis:
+        condition: service_healthy
+      postiz-temporal:
+        condition: service_healthy
+  postiz-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postiz-user
+      POSTGRES_PASSWORD: "${POSTIZ_DB_PASSWORD:-}"
+      POSTGRES_DB: postiz-db-local
+    volumes: [postiz-db:/var/lib/postgresql/data]
+    networks: [postiz-private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postiz-user -d postiz-db-local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  postiz-redis:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    volumes: [postiz-redis-data:/data]
+    networks: [postiz-private]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  postiz-temporal-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: "${POSTIZ_TEMPORAL_PASSWORD:-}"
+    volumes: [postiz-temporal-db:/var/lib/postgresql/data]
+    networks: [postiz-private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  postiz-elasticsearch:
+    image: elasticsearch:7.17.27
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: "-Xms256m -Xmx256m"
+      xpack.security.enabled: "false"
+      cluster.routing.allocation.disk.watermark.low: 512mb
+      cluster.routing.allocation.disk.watermark.high: 256mb
+      cluster.routing.allocation.disk.watermark.flood_stage: 128mb
+    volumes: [postiz-temporal-search:/usr/share/elasticsearch/data]
+    networks: [postiz-private]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+  postiz-temporal:
+    image: temporalio/auto-setup:1.28.1
+    restart: unless-stopped
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: "${POSTIZ_TEMPORAL_PASSWORD:-}"
+      POSTGRES_SEEDS: postiz-temporal-db
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+      ENABLE_ES: "true"
+      ES_SEEDS: postiz-elasticsearch
+      ES_VERSION: v7
+      TEMPORAL_NAMESPACE: default
+    volumes:
+      - ./postiz/dynamicconfig:/etc/temporal/config/dynamicconfig:ro
+    networks: [postiz-private]
+    depends_on:
+      postiz-temporal-db:
+        condition: service_healthy
+      postiz-elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "postiz-temporal:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
 volumes:
   studio-data:
   voices:
@@ -133,3 +261,12 @@ volumes:
   workspace-certs:
   workspace-secrets:
   workspace-client:
+  postiz-config:
+  postiz-uploads:
+  postiz-db:
+  postiz-redis-data:
+  postiz-temporal-db:
+  postiz-temporal-search:
+networks:
+  postiz-private:
+    driver: bridge

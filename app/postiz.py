@@ -13,20 +13,23 @@ class Postiz:
             raise ValueError("Postiz requiert HTTPS ou le réseau Docker privé postiz.")
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    def request(self, route, body=None, content_type="application/json"):
+    def request(self, route, body=None, content_type="application/json", timeout=30):
         req = urllib.request.Request(self.base+route, data=body, headers={
             "Authorization": self.token, "Content-Type": content_type, "Accept": "application/json"})
-        with self.opener.open(req, timeout=300) as r:
+        with self.opener.open(req, timeout=timeout) as r:
             return json.loads(r.read(2_000_000))
 
     def integrations(self):
         return self.request("/integrations")
 
+    def analytics(self, post_id):
+        return self.request("/analytics/post/"+urllib.parse.quote(str(post_id),safe="")+"?date=30",timeout=15)
+
     def upload(self, path):
         # Stream from disk via http.client through urllib; no multi-GB RAM allocation.
         boundary = uuid.uuid4().hex
-        prefix = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"video.mp4\"\r\n"
-                  "Content-Type: video/mp4\r\n\r\n").encode()
+        prefix = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
+                  f"Content-Type: {'image/jpeg' if path.suffix=='.jpg' else 'video/mp4'}\r\n\r\n").encode()
         suffix = f"\r\n--{boundary}--\r\n".encode()
         def chunks():
             yield prefix
@@ -41,14 +44,15 @@ class Postiz:
         if not result.get("id") or not result.get("path"): raise ValueError("Réponse upload invalide")
         return {"id":result["id"], "path":result["path"]}
 
-    def publish(self, settings, media, title, description, date):
+    def publish(self, settings, media, title, description, date, tags=None, thumbnail=None):
         payload = {"type":"draft" if settings["publication"]=="draft" else "schedule",
                    "date":date,"shortLink":False,"tags":[],
                    "posts":[{"integration":{"id":settings["channel"]},
                    "value":[{"content":description,"image":[media]}],
                    "settings":{"__type":"youtube","title":title[:100],
                                "type":settings["visibility"], "selfDeclaredMadeForKids":settings["kids"],
-                               "made_with_ai":True,"tags":[]}}]}
+                               "made_with_ai":True,"tags":[{"value":t,"label":t} for t in (tags or [])]}}]}
+        if thumbnail: payload["posts"][0]["settings"]["thumbnail"]=thumbnail
         result = self.request("/posts", json.dumps(payload).encode())
         if not isinstance(result,list) or len(result)!=1 or not result[0].get("postId"):
             raise ValueError("Réponse publication non confirmée")
