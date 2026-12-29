@@ -89,12 +89,7 @@ services:
       APP_API_TOKEN_FILE: /app/secrets/api_token
       CONTEXT_CHARS: "6000"
     depends_on:
-      autopilot:
-    <<: *common
-    command: ["python", "-m", "app.autopilot"]
-    cpus: 0.25
-    mem_limit: 256m
-  workspace-init:
+      workspace-init:
         condition: service_completed_successfully
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
