@@ -2,6 +2,11 @@
 # Integrated Workspace launcher. Never delete existing project volumes.
 set -euo pipefail
 cd "$(dirname "$0")"
+compose_files=(-f docker-compose.yml)
+if docker network inspect vulnexia-audiobook-postiz-link >/dev/null 2>&1; then
+  compose_files+=(-f compose.postiz.yml)
+fi
+compose() { docker compose "${compose_files[@]}" "$@"; }
 case "${1:-up}" in
   up)
     if [[ ! -f .env ]]; then
@@ -10,8 +15,8 @@ case "${1:-up}" in
       exit 1
     fi
     bash scripts/prepare_workspace.sh
-    docker compose up -d --build
-    docker compose ps -a
+    compose up -d --build
+    compose ps -a
     ;;
   upgrade)
     if [[ ! -f .env ]]; then
@@ -26,19 +31,19 @@ case "${1:-up}" in
     chmod 600 "$backup" .env
     sed -i '/^LLM_PROVIDER=/d; /^INSTALL_GOOGLE_AI=/d' .env
     printf '\nLLM_PROVIDER=workspace\nINSTALL_GOOGLE_AI=0\n' >> .env
-    docker compose build workspace
+    compose build workspace
     # Reuse previously built Studio images, with updated Python/JS source.
-    docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build workspace
-    docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build --force-recreate web worker
-    docker compose ps -a
-    docker compose exec -T worker python scripts/check_workspace_ai.py --health-only
+    compose -f compose.source.yml up -d --no-build workspace
+    compose -f compose.source.yml up -d --no-build --force-recreate web worker autopilot
+    compose ps -a
+    compose exec -T worker python scripts/check_workspace_ai.py --health-only
     ;;
   prepare-workspace) bash scripts/prepare_workspace.sh "${2:-}" ;;
-  status) docker compose ps -a ;;
-  logs) docker compose logs -f workspace worker ;;
-  check) docker compose exec -T worker python scripts/check_workspace_ai.py --health-only ;;
-  test-ai) shift; docker compose exec -T worker python scripts/check_workspace_ai.py --multi "$@" ;;
-  workspace-password) docker compose exec -T workspace cat /app/secrets/admin_password ;;
-  stop) docker compose stop ;;
+  status) compose ps -a ;;
+  logs) compose logs -f workspace worker ;;
+  check) compose exec -T worker python scripts/check_workspace_ai.py --health-only ;;
+  test-ai) shift; compose exec -T worker python scripts/check_workspace_ai.py --multi "$@" ;;
+  workspace-password) compose exec -T workspace cat /app/secrets/admin_password ;;
+  stop) compose stop ;;
   *) echo "Usage: $0 [up|upgrade|prepare-workspace [source-dir]|status|logs|check|test-ai|workspace-password|stop]"; exit 1 ;;
 esac

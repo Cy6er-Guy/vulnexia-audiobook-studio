@@ -358,3 +358,46 @@ docker compose exec -T worker python scripts/check_workspace_ai.py --raw
 Le diagnostic affiche au maximum 4000 caractères par réponse reçue, jamais
 les en-têtes ou le jeton API. Ne pas publier de réponses issues de vrais livres.
 Les logs normaux restent sans texte du livre ni réponse brute.
+
+## Chaîne autonome (branche develop)
+
+Le menu **Chaîne autonome** (`/autopilot`) permet de définir un thème de fiction originale, la langue, le style, les durées, le nombre de publications par jour (1–12), l'heure de départ, le fuseau et la chaîne YouTube. Le scheduler CPU léger conserve ses créneaux dans SQLite et utilise la file RQ existante. Il est désactivé tant que vous ne l'activez pas. Une seule production est active à la fois.
+
+- **Classique** : 1920×1080 ; **Short** : 1080×1920, 15–60 s.
+- **Les deux** : alternance de créations indépendantes ; **vidéo + extrait** : une vidéo longue puis un extrait de scènes complètes à la publication suivante. Les créneaux comptent les publications, pas les lots. Les Shorts conservent le cadrage complet sur un fond flouté.
+- Le rendu procédural donne des illustrations stylisées, pas des images photoréalistes ; le style change les couleurs et le traitement de l'image. Le provider image externe local existant reçoit également le style.
+- Workspace écrit et relit le récit par blocs, puis annote toutes les scènes. Une annotation locale de secours, une validation éditoriale non concluante ou un contrôle technique échoué bloque l'envoi. La durée visée est approximative (tolérance 25 %, minimum 10 s ; Short limité à 60 s). Contrôles : décodage intégral, dimensions, cadence, codecs, durée, LUFS. Aucun contrôle IA ne garantit la conformité éditoriale, les droits ou la monétisation.
+- Les créneaux sont espacés entre l'heure choisie et minuit, heure locale. Un créneau raté de plus de 45 minutes n'est pas rattrapé ; un rendu lent ne déclenche pas de rafale. Les incidents nécessitent une vérification puis une clôture dans l'historique. Une réponse de publication non confirmée n'est jamais renvoyée automatiquement.
+- Le bouton **Lancer un test local** ne publie jamais. Les modes Postiz sont brouillon et programmation automatique, avec autorisation explicite. Le statut « scheduled » confirme uniquement la création du post dans Postiz, pas son acceptation par YouTube. Contrôler le calendrier et les retours YouTube dans Postiz.
+
+### Postiz auto-hébergé et port personnalisé
+
+Prévoir suffisamment d'espace disque et de RAM pour Postiz, PostgreSQL, Redis, Temporal et Elasticsearch, en plus du studio. Le serveur précédemment saturé doit être surveillé (`df -h /`, `docker system df`). Le script récupère la configuration officielle de Postiz dans un dossier ignoré par Git, crée une stack Compose distincte avec volumes séparés et un réseau privé partagé. Les ports Temporal ne sont pas publiés. Le port Postiz par défaut de cette intégration est **45678** (loopback).
+
+```bash
+# Depuis le répertoire du studio (Docker Compose récent, Git et OpenSSL requis).
+POSTIZ_PORT=45678 bash scripts/install_postiz.sh
+# Premier appel : crée postiz-stack/.env.audiobook ; configurer avant démarrage.
+nano postiz-stack/.env.audiobook
+bash scripts/install_postiz.sh
+# Accès local depuis le poste client par tunnel SSH :
+# ssh -L 45678:127.0.0.1:45678 utilisateur@serveur
+```
+
+Ouvrir http://localhost:45678 après tunnel. Pour YouTube, configurer les identifiants OAuth Google (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`) et l'URL de retour correspondant à votre URL Postiz, selon [la documentation YouTube Postiz](https://docs.postiz.com/providers/youtube). Pour l'accès distant, utiliser un reverse proxy HTTPS et régler `POSTIZ_PUBLIC_URL` en conséquence. Créer le premier compte Postiz en local puis passer `POSTIZ_DISABLE_REGISTRATION=true` et relancer l'installateur. Ne pas exposer un Postiz non configuré publiquement.
+
+Relier la chaîne une fois dans Postiz, copier la clé API de Postiz (pas la clé Google) dans le fichier `.env` du studio, et garder le fichier privé :
+
+```dotenv
+POSTIZ_API_URL=http://postiz:5000/api/public/v1
+POSTIZ_API_KEY=VOTRE_CLE_PRIVEE
+```
+
+```bash
+bash start.sh up
+# Le script détecte le réseau Postiz et relie web/worker.
+```
+
+Dans la page Chaîne autonome, charger les chaînes, sélectionner l'identifiant YouTube, enregistrer en mode local, lancer un test, puis essayer un brouillon non répertorié avant d'activer la publication récurrente. Le mode local fonctionne sans installer Postiz. La clé n'est pas exposée par le GUI. Ne jamais committer .env, les identifiants OAuth ni les volumes.
+
+Tests : `python -m unittest discover -s tests -p 'test_*.py'`. La recette réelle Postiz/YouTube nécessite une chaîne et un OAuth configurés ; les tests locaux ne publient rien.

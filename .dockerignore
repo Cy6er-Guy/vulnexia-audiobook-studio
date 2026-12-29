@@ -11,3 +11,4 @@ workspace-ca.pem
 workspace-build-context/
 workspace-source/
 .workspace-stage.*/
+postiz-stack/

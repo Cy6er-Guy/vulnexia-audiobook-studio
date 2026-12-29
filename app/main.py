@@ -213,3 +213,49 @@ def download(pid:str,name:Literal["video.mp4","subtitles.srt","chapters.txt","ch
     p=db.get(pid); path=db.root(pid)/"output"/name
     if not p["rendered"] or not path.is_file(): raise HTTPException(404,"Rendu indisponible ou obsolète.")
     return FileResponse(path,filename=name)
+
+# The existing authentication middleware also protects the autonomous workflows.
+from . import autopilot
+from .postiz import Postiz
+
+@app.get("/autopilot")
+def autopilot_page(): return FileResponse(static/"autopilot.html")
+
+@app.get("/api/autopilot")
+def autopilot_state():
+    return {"settings":autopilot.settings(),"runs":autopilot.history()}
+
+@app.put("/api/autopilot")
+def autopilot_save(body:autopilot.Settings):
+    try: return autopilot.save(body)
+    except Exception: raise HTTPException(400,"Configuration invalide : thème, fuseau, chaîne, autorisation ou accès Postiz.")
+
+@app.get("/api/autopilot/channels")
+def autopilot_channels():
+    try:
+        items=Postiz().integrations()
+        return [{"id":x["id"],"name":x.get("name",x["id"])} for x in items if x.get("identifier")=="youtube" and not x.get("disabled")]
+    except Exception: raise HTTPException(502,"Impossible de lire les chaînes Postiz.")
+
+@app.post("/api/autopilot/preview",status_code=202)
+def autopilot_preview():
+    import uuid, datetime
+    s=autopilot.settings()
+    if not s["topic"].strip(): raise ValueError("Enregistrer un thème.")
+    r=autopilot.reserve(s,"preview:"+uuid.uuid4().hex,datetime.datetime.now(autopilot.UTC),preview=True)
+    if not r: raise HTTPException(409,"Un cycle est actif ou attend votre vérification.")
+    return r
+
+@app.post("/api/autopilot/{ident}/acknowledge")
+def autopilot_acknowledge(ident:str):
+    r=next((x for x in autopilot.history(1000) if x["id"]==ident),None)
+    if not r or r["state"] not in autopilot.BLOCK: raise HTTPException(409,"Aucun incident à clôturer.")
+    return autopilot.update(ident,state="dismissed")
+
+@app.get("/api/autopilot/{ident}/video")
+def autopilot_video(ident:str):
+    r=next((x for x in autopilot.history(1000) if x["id"]==ident),None)
+    if not r or not r.get("artifact"): raise HTTPException(404,"Vidéo indisponible.")
+    path=db.root(r["project"])/"output"/r["artifact"]
+    if not path.is_file(): raise HTTPException(404,"Vidéo indisponible.")
+    return FileResponse(path,filename="short.mp4" if r["kind"]!="long" else "video.mp4")

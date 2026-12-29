@@ -53,6 +53,11 @@ services:
     cpus: ${WORKER_CPUS:-4}
     mem_limit: ${WORKER_MEMORY:-4g}
     stop_grace_period: 60s
+  autopilot:
+    <<: *common
+    command: ["python", "-m", "app.autopilot"]
+    cpus: 0.25
+    mem_limit: 256m
   workspace-init:
     image: python:3.12-slim-bookworm
     user: "0:0"
@@ -84,7 +89,12 @@ services:
       APP_API_TOKEN_FILE: /app/secrets/api_token
       CONTEXT_CHARS: "6000"
     depends_on:
-      workspace-init:
+      autopilot:
+    <<: *common
+    command: ["python", "-m", "app.autopilot"]
+    cpus: 0.25
+    mem_limit: 256m
+  workspace-init:
         condition: service_completed_successfully
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]

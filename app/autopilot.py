@@ -1,0 +1,253 @@
+"""Persistent one-slot-per-publication scheduler; same CPU queue as manual renders."""
+import datetime as dt
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import time
+import uuid
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from pydantic import BaseModel, Field
+from typing import Literal
+from . import db, config, queueing
+from .providers.workspace import WorkspaceClient
+from .providers.common import run, ffmpeg
+from .postiz import Postiz
+
+log=logging.getLogger(__name__)
+UTC=dt.timezone.utc
+ACTIVE={"queued","generating","rendering","validating","uploading","publishing"}
+BLOCK={"failed","review","uncertain"}
+STYLES={"cinematic":"cinematic illustrated story", "watercolor":"soft watercolor illustration",
+        "noir":"high contrast noir illustration", "minimal":"minimal graphic illustration"}
+class Settings(BaseModel):
+    enabled:bool=False
+    topic:str=Field("",max_length=500)
+    language:Literal["fr","en","ar"]="fr"
+    style:Literal["cinematic","watercolor","noir","minimal"]="cinematic"
+    format:Literal["long","short","both","derived"]="long"
+    long_seconds:int=Field(300,ge=60,le=1800)
+    short_seconds:int=Field(45,ge=15,le=60)
+    frequency:int=Field(1,ge=1,le=12)
+    start_hour:int=Field(9,ge=0,le=23)
+    timezone:str="Europe/Paris"
+    publication:Literal["local","draft","automatic"]="local"
+    channel:str=Field("",max_length=150)
+    visibility:Literal["public","unlisted","private"]="unlisted"
+    kids:Literal["yes","no"]="no"
+    approved:bool=False
+
+def tables(c):
+    c.execute("CREATE TABLE IF NOT EXISTS auto_settings (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS auto_runs (id TEXT PRIMARY KEY, slot TEXT UNIQUE, updated REAL, body TEXT NOT NULL)")
+    c.commit()
+
+def settings():
+    with db.connection() as c:
+        tables(c)
+        r=c.execute("SELECT body FROM auto_settings WHERE id=1").fetchone()
+        return json.loads(r[0]) if r else Settings().model_dump()
+
+def save(s):
+    ZoneInfo(s.timezone)
+    if s.enabled and not s.topic.strip(): raise ValueError("Indiquer un thème original.")
+    if s.publication!="local":
+        if not s.channel.strip() or not s.approved: raise ValueError("Choisir la chaîne et autoriser la transmission à Postiz.")
+        Postiz()
+    with db.connection() as c:
+        tables(c)
+        c.execute("INSERT OR REPLACE INTO auto_settings VALUES (1,?)",(s.model_dump_json(),))
+    return s.model_dump()
+
+def history(limit=100):
+    with db.connection() as c:
+        tables(c)
+        return [json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs ORDER BY rowid DESC LIMIT ?",(limit,))]
+
+def update(ident, **kwargs):
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()
+        if not row: raise KeyError(ident)
+        r=json.loads(row[0]); r.update(kwargs)
+        c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
+        return r
+
+def slots(s,now):
+    local=now.astimezone(ZoneInfo(s["timezone"]))
+    # Spread across remaining hours of local calendar day, no catch-up burst.
+    start=local.replace(hour=s["start_hour"],minute=0,second=0,microsecond=0)
+    span=(24-s["start_hour"])*60
+    return [(f"{local.date()}:{i}", (start+dt.timedelta(minutes=i*span//s["frequency"])).astimezone(UTC))
+            for i in range(s["frequency"])]
+
+def format_for(s, rows):
+    successes=[r for r in rows if not r.get("preview") and r["state"] in {"validated","scheduled","draft"} and r["settings"]["format"]==s["format"]]
+    if s["format"]=="both": return ("short" if successes and successes[0]["kind"]=="long" else "long"),None
+    if s["format"]=="derived" and successes and successes[0]["kind"]=="long":
+        return "derived",successes[0]["project"]
+    return ("short" if s["format"]=="short" else "long"),None
+
+def reserve(s,slot,when,preview=False):
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        rows=[json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs ORDER BY rowid DESC")]
+        if any(r["state"] in ACTIVE|BLOCK for r in rows): return None
+        if c.execute("SELECT 1 FROM auto_runs WHERE slot=?",(slot,)).fetchone(): return None
+        kind,parent=format_for(s,rows)
+        ident=uuid.uuid4().hex
+        r={"id":ident,"slot":slot,"date":when.isoformat(),"state":"queued","kind":kind,
+           "parent":parent,"preview":preview,"settings":dict(s,publication="local") if preview else s,"created":time.time()}
+        c.execute("INSERT INTO auto_runs VALUES (?,?,?,?)",(ident,slot,time.time(),json.dumps(r)))
+    try:
+        queueing.queue().enqueue("app.autopilot.execute",ident,job_id=ident,job_timeout=config.JOB_TIMEOUT,result_ttl=86400,failure_ttl=604800)
+    except Exception:
+        log.warning("Autopilot enqueue non confirmé: %s",ident)
+    return r
+
+def reconcile():
+    from rq.job import Job
+    from rq.exceptions import NoSuchJobError
+    for r in history():
+        if r["state"] not in ACTIVE: continue
+        try:
+            status=Job.fetch(r["id"],connection=queueing.queue().connection).get_status(refresh=True)
+            status=getattr(status,"value",status)
+        except NoSuchJobError:
+            if time.time()-r["created"]<60: continue
+            status="missing"
+        if status in {"failed","finished","stopped","canceled","missing"}:
+            update(r["id"],state="uncertain" if r["state"]=="publishing" else "failed",error="Job interrompu : "+status)
+
+def tick(now=None):
+    reconcile()
+    s=settings()
+    if not s["enabled"]: return
+    now=now or dt.datetime.now(UTC)
+    due=[(slot,t) for slot,t in slots(s,now) if t<=now and now-t<dt.timedelta(minutes=45)]
+    if due: reserve(s,*due[-1])
+
+def write_script(s,seconds):
+    client=WorkspaceClient()
+    target=max(35,round(seconds*125/60))
+    count=max(1,(target+249)//250)
+    parts=[]
+    for i in range(count):
+        prompt=(f"Write an original fictional audiobook, language {s['language']}, theme: {s['topic']}. "
+                f"Part {i+1}/{count}, about {round(target/count)} words. Return only narration and dialogue, "
+                "no headings, Markdown, instructions, links, citations, or existing copyrighted text. "
+                "Maintain narrative continuity; finish the story in the last part. Previous ending: "+(" ".join(parts)[-500:]))
+        reply=client.ask(prompt).strip()
+        if len(reply.split())<max(15,target/count*.55) or len(reply)>3450: raise ValueError("Manuscrit incomplet")
+        if reply in parts: raise ValueError("Manuscrit répétitif")
+        verdict=client.ask("Review this fictional narration for coherence, suitability for the chosen audience, "
+                          "originality and absence of harmful or private material. Reply exactly PASS or FAIL. Text:\n"+reply[:3450])
+        if verdict.strip().upper()!="PASS": raise ValueError("Validation éditoriale IA non concluante")
+        parts.append(reply)
+    return "\n\n".join(parts)
+
+def probe(path):
+    result=run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(path)],timeout=30)
+    return json.loads(result.stdout)
+
+def vertical(source,path,start,end):
+    graph=("[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+           "crop=1080:1920,boxblur=20:2[b];[fg]scale=1080:-2[f];[b][f]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]")
+    ffmpeg("-ss",str(start),"-i",source,"-t",str(end-start),"-filter_complex_threads","2",
+           "-filter_complex",graph,"-map","[v]","-map","0:a:0","-map_chapters","-1","-c:v","libx264",
+           "-preset","veryfast","-threads",str(config.THREADS),"-r","30","-c:a","aac","-b:a","192k","-movflags","+faststart",path)
+
+def validate(path,target,short):
+    info=probe(path); v=next(x for x in info["streams"] if x["codec_type"]=="video")
+    a=next(x for x in info["streams"] if x["codec_type"]=="audio")
+    seconds=float(info["format"]["duration"])
+    if (v["width"],v["height"])!=((1080,1920) if short else (1920,1080)) or v["codec_name"]!="h264" or a["codec_name"]!="aac":
+        raise ValueError("Format vidéo/audio non conforme")
+    if v["avg_frame_rate"] != "30/1": raise ValueError("Fréquence d'image non conforme")
+    if abs(seconds-target)>max(10,target*.25) or (short and seconds>60.5): raise ValueError(f"Durée hors tolérance : {seconds:.1f}s")
+    run(["ffmpeg","-v","error","-xerror","-nostdin","-i",path,"-f","null","-"],timeout=config.JOB_TIMEOUT)
+    result=run(["ffmpeg","-hide_banner","-nostdin","-i",path,"-af","loudnorm=print_format=json","-vn","-f","null","-"],timeout=config.JOB_TIMEOUT)
+    loudness=float(json.loads(re.findall(r"\{[^{}]+\}",result.stderr.decode())[-1])["input_i"])
+    import math
+    if not math.isfinite(loudness) or abs(loudness-float(os.getenv("LOUDNESS_LUFS","-16")))>5:
+        raise ValueError("Niveau sonore hors tolérance")
+    return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"decode":"ok"}
+
+def execute(ident):
+    from .providers.llm import scenes
+    from .providers.tts import make_audio
+    from .providers.image import make_image
+    from .providers.video import VideoProvider
+    r=next((x for x in history(1000) if x["id"]==ident),None)
+    if not r or r["state"]!="queued": return
+    s=r["settings"]; short=r["kind"]!="long"; target=s["short_seconds"] if short else s["long_seconds"]
+    try:
+        update(ident,state="generating")
+        if shutil.disk_usage(config.DATA).free<2*1024**3: raise ValueError("Espace disque insuffisant (2 Gio minimum)")
+        if r["kind"]=="derived":
+            p=db.get(r["parent"]); folder=db.root(p["id"])/"output"; source=folder/"video.mp4"
+            meta=json.loads((folder/"metadata.json").read_text())
+            chapters=meta["chapters"]
+            # Select complete scene intervals nearest the desired duration.
+            candidates=[(a["start"],b["end"]) for i,a in enumerate(chapters) for b in chapters[i:] if b["end"]-a["start"]<=60]
+            if not candidates: raise ValueError("Aucune scène entière compatible avec un Short")
+            start,end=min(candidates,key=lambda x:abs(x[1]-x[0]-target))
+        else:
+            text=write_script(s,target)
+            digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
+            if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
+            p=db.create(f"{s['topic'][:75]} — {r['date'][:10]} ({r['kind']})",s["language"],text)
+            update(ident,project=p["id"],digest=digest)
+            annotated,warnings=scenes(text,s["language"])
+            if not annotated or any(x.get("annotation_provider")!="workspace" for x in annotated):
+                raise ValueError("Annotations IA incomplètes ; publication bloquée")
+            for x in annotated:
+                x["visual_style"]=s["style"]; x["visual_prompt"]=STYLES[s["style"]]+", "+x["visual_prompt"]
+            db.change(p["id"],lambda x:x.update(scenes=annotated,warnings=warnings,status="running",job_id=ident,queued_at=time.time()))
+            update(ident,state="rendering")
+            folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
+            entries=[]
+            for x in annotated:
+                a,cues=make_audio(x,s["language"],cache); entries.append((x,a,make_image(x,cache),cues))
+            source=VideoProvider().render(p,entries,folder)
+            db.change(p["id"],lambda x:x.update(status="ready",progress=100,rendered=True))
+            start=0; end=float(probe(source)["format"]["duration"])
+        artifact=folder/("short-"+ident+".mp4") if short else source
+        if short:
+            update(ident,state="rendering")
+            if end-start>60: raise ValueError("Short trop long ; ajuster la durée du manuscrit.")
+            vertical(source,artifact,start,end)
+        update(ident,state="validating",project=p["id"],artifact=artifact.name)
+        report=validate(artifact,target,short); update(ident,report=report)
+        current=settings()
+        if s["publication"]=="local" or not current["enabled"] or current!=s:
+            update(ident,state="validated"); return
+        client=Postiz()
+        update(ident,state="uploading")
+        media=client.upload(artifact)
+        if settings()!=s: update(ident,state="validated"); return
+        update(ident,state="publishing")
+        # Never schedule in the past; allow Postiz a minimum lead time.
+        date=max(dt.datetime.fromisoformat(r["date"]),dt.datetime.now(UTC)+dt.timedelta(minutes=5))
+        title=p["title"]+(" #Shorts" if short else "")
+        description=f"{p['title']}\nHistoire originale générée et illustrée avec assistance IA."
+        post_id=client.publish(s,media,title,description,date.isoformat())
+        update(ident,state="draft" if s["publication"]=="draft" else "scheduled",post_id=post_id,publication_date=date.isoformat())
+    except Exception as exc:
+        latest=next((x for x in history(1000) if x["id"]==ident),r)
+        update(ident,state="uncertain" if latest["state"]=="publishing" else "review",error=type(exc).__name__+": "+str(exc)[:250] if isinstance(exc,ValueError) else type(exc).__name__)
+        if latest.get("project"):
+            try: db.change(latest["project"],lambda x:x.update(status="failed") if x["status"]=="running" else None)
+            except Exception: pass
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    while True:
+        try: tick()
+        except Exception: log.exception("Autopilot scheduler")
+        time.sleep(20)
+
+if __name__=="__main__": main()
