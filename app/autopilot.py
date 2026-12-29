@@ -150,6 +150,53 @@ def reserve(s,slot,when,preview=False,campaign="default"):
         log.warning("Autopilot enqueue non confirmé: %s",ident)
     return r
 
+def resume_project(r,p):
+    from .providers.llm import split_text
+    report=r.get("annotation_report") or {}
+    scenes=p.get("scenes",[])
+    digest=hashlib.sha256(" ".join(p["text"].lower().split()).encode()).hexdigest()
+    if (p.get("rendered") or p.get("language")!=r["settings"]["language"] or digest!=r.get("digest")
+        or len(scenes)!=report.get("total") or not scenes
+        or [(x.get("id"),x.get("text")) for x in scenes]!=list(enumerate(split_text(p["text"]),1))
+        or any(x.get("annotation_provider") not in {"workspace","rules"} for x in scenes)
+        or not any(x.get("annotation_provider")=="rules" for x in scenes)):
+        raise ValueError("Le manuscrit ou les annotations ont été modifiés ; reprise automatique refusée.")
+    return p
+
+def reserve_resume(ident,campaign="default"):
+    """Reserve the existing manuscript, retry missing annotations, render locally only."""
+    from .providers.llm import google_mode
+    if google_mode()!="workspace": raise ValueError("Le provider Workspace doit être configuré.")
+    token=uuid.uuid4().hex
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        settings_rows=list(c.execute("SELECT body FROM auto_settings"))+list(c.execute("SELECT body FROM auto_campaigns"))
+        if any(json.loads(row[0]).get("enabled") for row in settings_rows):
+            raise ValueError("Mettre toutes les chaînes en pause avant la reprise.")
+        rows=[json.loads(row[0]) for row in c.execute("SELECT body FROM auto_runs")]
+        r=next((x for x in rows if x["id"]==ident and x.get("campaign","default")==campaign),None)
+        report=(r or {}).get("annotation_report") or {}
+        if (not r or r["state"]!="review" or r.get("artifact") or r.get("post_id") or not r.get("project")
+            or r.get("kind")=="derived" or report.get("provider")!="workspace"
+            or not report.get("total") or report.get("validated",0)>=report["total"]):
+            raise ValueError("Aucune annotation Workspace incomplète éligible à la reprise.")
+        if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
+            raise ValueError("Un cycle ou incident est encore actif.")
+        row=c.execute("SELECT body FROM projects WHERE id=?",(r["project"],)).fetchone()
+        if not row: raise ValueError("Projet introuvable.")
+        p=resume_project(r,json.loads(row[0]))
+        if p["status"]!="failed": raise ValueError("Le projet doit être en échec, sans traitement parallèle.")
+        p.update(status="queued",job_id=token,queued_at=time.time(),error=None)
+        r.update(state="queued",resume_job=token,resume_created=time.time(),error=None)
+        c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
+        c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
+    try:
+        queueing.queue().enqueue("app.autopilot.execute",ident,token,job_id=token,
+                                 job_timeout=config.JOB_TIMEOUT,result_ttl=86400,failure_ttl=604800)
+    except Exception:
+        log.warning("Autopilot resume enqueue non confirmé: %s",ident)
+    return r
+
 def draft_settings(campaign):
     s=settings(campaign)
     if s["enabled"] or s["publication"]!="draft" or s["visibility"]!="private" or not s["approved"] or not s["channel"].strip():
@@ -247,10 +294,10 @@ def reconcile():
         rows=[json.loads(row[0]) for row in c.execute("SELECT body FROM auto_runs WHERE json_extract(body,'$.state') IN ('queued','generating','rendering','validating','uploading','publishing')")]
     for r in rows:
         try:
-            status=Job.fetch(r.get("delivery_job") or r["id"],connection=queueing.queue().connection).get_status(refresh=True)
+            status=Job.fetch(r.get("delivery_job") or r.get("resume_job") or r["id"],connection=queueing.queue().connection).get_status(refresh=True)
             status=getattr(status,"value",status)
         except NoSuchJobError:
-            if time.time()-r.get("delivery_created",r["created"])<60: continue
+            if time.time()-r.get("delivery_created",r.get("resume_created",r["created"]))<60: continue
             status="missing"
         if status in {"failed","finished","stopped","canceled","missing"}:
             with db.connection() as c:
@@ -258,12 +305,19 @@ def reconcile():
                 row=c.execute("SELECT body FROM auto_runs WHERE id=?",(r["id"],)).fetchone()
                 if not row: continue
                 latest=json.loads(row[0])
-                if latest["state"] not in ACTIVE or latest.get("delivery_job")!=r.get("delivery_job"): continue
+                if latest["state"] not in ACTIVE or (latest.get("delivery_job"),latest.get("resume_job"))!=(r.get("delivery_job"),r.get("resume_job")): continue
                 uncertain=latest["state"]=="publishing"
-                manual=bool(latest.get("delivery_job"))
+                manual=bool(latest.get("delivery_job") or latest.get("resume_job"))
                 latest.update(state="uncertain" if uncertain else "review" if manual else "failed",
                               error="Job interrompu : "+status)
-                if manual: latest["delivery_retryable"]=not uncertain
+                if latest.get("delivery_job"): latest["delivery_retryable"]=not uncertain
+                if latest.get("resume_job") and not latest.get("delivery_job") and latest.get("project"):
+                    project_row=c.execute("SELECT body FROM projects WHERE id=?",(latest["project"],)).fetchone()
+                    if project_row:
+                        p=json.loads(project_row[0])
+                        if p.get("job_id")==latest["resume_job"] and p["status"] in {"queued","running"}:
+                            p.update(status="failed",error=latest["error"])
+                            c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
                 c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(latest),r["id"]))
 
 def tick(now=None):
@@ -389,17 +443,24 @@ def validate(path,target,short):
         raise ValueError("Niveau sonore hors tolérance")
     return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"fps":float(config.FPS),"decode":"ok"}
 
-def annotate_project(ident, project, settings):
+def annotate_project(ident, project, settings, resume_token=None):
     """Persist all results before deciding whether autonomous publication is safe."""
     from .providers.llm import scenes, google_mode, GOOGLE_ERRORS
     pid=project["id"]
-    db.change(pid,lambda p:p.update(status="running",operation="analyze",job_id=ident,queued_at=time.time()))
+    db.change(pid,lambda p:p.update(status="running",operation={"kind":"analyze","scene_id":None,"component":None},job_id=resume_token or ident,queued_at=time.time()))
     mode=google_mode()
     update(ident,annotation_progress={"done":0,"total":0})
     def progress(done,total):
         update(ident,annotation_progress={"done":done,"total":total})
         db.change(pid,lambda p:p.update(progress=round(done/max(total,1)*95)))
-    annotated,warnings=scenes(project["text"],settings["language"],progress)
+    if resume_token:
+        if mode!="workspace": raise ValueError("Le provider Workspace doit être configuré.")
+        annotated,warnings=scenes(project["text"],settings["language"],progress,existing=project["scenes"])
+        for previous,scene in zip(project["scenes"],annotated):
+            if previous.get("annotation_provider")=="rules":
+                scene["annotation_attempts"]=previous.get("annotation_attempts",0)+scene.get("annotation_attempts",0)
+    else:
+        annotated,warnings=scenes(project["text"],settings["language"],progress)
     reasons=Counter()
     for scene in annotated:
         if scene.get("annotation_provider")!="workspace":
@@ -432,15 +493,20 @@ def annotate_project(ident, project, settings):
     return saved
 
 
-def execute(ident):
+def execute(ident,resume_token=None):
     from .providers.tts import make_audio
     from .providers.image import make_image
     from .providers.video import VideoProvider
-    r=next((x for x in history(1000) if x["id"]==ident),None)
-    if not r or r["state"]!="queued": return
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()
+        if not row: return
+        r=json.loads(row[0])
+        if r["state"]!="queued" or r.get("resume_job")!=resume_token or r.get("delivery_job"): return
+        r["state"]="generating"
+        c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
     s=Settings.model_validate(r["settings"]).model_dump(); campaign=r.get("campaign","default"); short=r["kind"]!="long"; target=s["short_seconds"] if short else s["long_seconds"]
     try:
-        update(ident,state="generating")
         if shutil.disk_usage(config.DATA).free<2*1024**3: raise ValueError("Espace disque insuffisant (2 Gio minimum)")
         if r["kind"]=="derived":
             p=db.get(r["parent"]); folder=db.root(p["id"])/"output"; source=folder/"video.mp4"
@@ -451,12 +517,17 @@ def execute(ident):
             if not candidates: raise ValueError("Aucune scène entière compatible avec un Short")
             start,end=min(candidates,key=lambda x:abs(x[1]-x[0]-target))
         else:
-            text=write_script(s,target,lambda info:update(ident,script_progress=info))
-            digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
-            if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
-            p=db.create(f"{s['topic'][:75]} — {r['date'][:10]} ({r['kind']})",s["language"],text)
-            update(ident,project=p["id"],digest=digest)
-            p=annotate_project(ident,p,s)
+            if resume_token:
+                p=resume_project(r,db.get(r["project"]))
+                if p.get("job_id")!=resume_token or p["status"]!="queued": raise ValueError("Réservation du projet perdue.")
+                p=annotate_project(ident,p,s,resume_token)
+            else:
+                text=write_script(s,target,lambda info:update(ident,script_progress=info))
+                digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
+                if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
+                p=db.create(f"{s['topic'][:75]} — {r['date'][:10]} ({r['kind']})",s["language"],text)
+                update(ident,project=p["id"],digest=digest)
+                p=annotate_project(ident,p,s)
             annotated=p["scenes"]
             update(ident,state="rendering")
             folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
@@ -484,7 +555,7 @@ def execute(ident):
         thumbnail(artifact,thumb,seo["title"],short)
         update(ident,seo=seo,thumbnail=thumb.name)
         current=settings(campaign)
-        if s["publication"]=="local" or not current["enabled"] or current!=s:
+        if resume_token or s["publication"]=="local" or not current["enabled"] or current!=s:
             update(ident,state="validated"); return
         client=Postiz()
         update(ident,state="uploading")
@@ -500,7 +571,7 @@ def execute(ident):
         latest=next((x for x in history(1000) if x["id"]==ident),r)
         update(ident,state="uncertain" if latest["state"]=="publishing" else "review",error=type(exc).__name__+": "+str(exc)[:250] if isinstance(exc,ValueError) else type(exc).__name__)
         if latest.get("project"):
-            try: db.change(latest["project"],lambda x:x.update(status="failed") if x["status"]=="running" else None)
+            try: db.change(latest["project"],lambda x:x.update(status="failed") if x["status"]=="running" or (resume_token and x["status"]=="queued" and x.get("job_id")==resume_token) else None)
             except Exception: pass
 
 def main():

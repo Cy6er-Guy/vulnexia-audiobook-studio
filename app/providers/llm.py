@@ -110,6 +110,7 @@ GOOGLE_ERRORS={
     "workspace_auth":"authentification Workspace refusée",
     "workspace_busy":"Workspace occupé ou limitation signalée",
     "workspace_engine":"moteur IA Workspace indisponible",
+    "workspace_suspended":"scène non sollicitée après une erreur Workspace",
     "workspace_engine_timeout":"délai du moteur IA Workspace dépassé",
     "workspace_http":"réponse HTTP/API Workspace invalide",
     "workspace_tls":"certificat ou identité TLS Workspace non valide",
@@ -385,7 +386,7 @@ def scenes(text,language="fr",progress=None,existing=None,response_observer=None
         if remote:
             before=provider.requests
             annotation=None
-            error=stopped
+            error="workspace_suspended" if mode=="workspace" and stopped and stopped.startswith("workspace_") else stopped
             if not stopped:
                 # Attempts count includes first request; an invalid response can be
                 # retried once by default, with the normal minimum interval.

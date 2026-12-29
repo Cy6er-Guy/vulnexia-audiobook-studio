@@ -890,3 +890,20 @@ docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build --no
 ```
 
 Ne pas utiliser `down -v` : les projets, comptes et secrets de la stack doivent être conservés.
+
+
+### Reprendre les annotations Workspace après un incident Autopilot
+
+Un moteur Workspace indisponible (HTTP 502, `workspace_engine`) suspend les appels suivants pour éviter de multiplier les requêtes. Les scènes non sollicitées sont distinguées par `workspace_suspended`. Les annotations locales ne sont jamais considérées comme validées par l'IA.
+
+Si le manuscrit existe et que les annotations Workspace sont incomplètes, **ne pas clôturer l'incident et ne pas relancer un nouveau test local**. Mettre toutes les chaînes en pause, attendre les jobs actifs, puis vérifier le moteur avec `docker compose exec -T worker python -u scripts/check_workspace_ai.py --raw`. Après rétablissement du moteur, ouvrir l'historique Autopilot et cliquer sur **Reprendre les annotations IA**.
+
+La reprise conserve le même identifiant de cycle, le manuscrit et les scènes Workspace validées. Elle contrôle l'intégrité du manuscrit, réserve le projet et relance uniquement les scènes issues des règles locales. Si l'IA échoue de nouveau, le cycle reste à vérifier et les résultats obtenus sont conservés. Une fois toutes les scènes validées, le rendu et les contrôles reprennent. Ce cycle de récupération reste strictement local, même si sa configuration d'origine autorisait une publication. Le transfert privé en brouillon reste une étape séparée.
+
+En terminal, alternative au bouton (remplacer l'identifiant) :
+
+```bash
+docker compose exec -T worker python -c 'from app.autopilot import reserve_resume; print(reserve_resume("IDENTIFIANT_DU_CYCLE")["id"])'
+```
+
+Ne pas cliquer sur les deux commandes de reprise. Aucun changement de quota, de timeout ou de certificat n'est nécessaire pour cette fonctionnalité. 

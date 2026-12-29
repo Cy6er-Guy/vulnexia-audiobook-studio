@@ -46,6 +46,8 @@ class TestWorkspace(unittest.TestCase):
                 self.assertEqual(op.open.call_count,2)
                 self.assertEqual(result[0]["annotation_error_code"],code)
                 self.assertEqual(result[1]["annotation_provider"],"rules")
+                self.assertEqual(result[1]["annotation_error_code"],"workspace_suspended")
+                self.assertEqual(result[1]["annotation_attempts"],0)
                 direct.assert_not_called()
     def test_timeout_not_replayed(self):
         with patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
