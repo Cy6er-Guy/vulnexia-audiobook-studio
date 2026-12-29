@@ -34,6 +34,7 @@ function render(d){
    head.append(node('strong',r.seo?.title||kinds[r.kind]||r.kind),node('span',statuses[r.state]||r.state,'pill '+(['review','failed','uncertain'].includes(r.state)?'warn':['validated','scheduled','draft'].includes(r.state)?'good':'')));
    info.append(head,node('p',new Date(r.date).toLocaleString('fr-FR')+' · '+(kinds[r.kind]||r.kind)+(r.preview?' · Test local':'')+(r.delivery_job?' · Transfert manuel':'')));
    if(r.error)info.append(node('p',r.error));
+   if(r.state==='review'&&r.resume_after)info.append(node('p','Reprise différée au plus tôt : '+new Date(r.resume_after*1000).toLocaleString('fr-FR')+' (si chaîne active et configuration inchangée).'));
    if(r.script_progress){const p=r.script_progress;const stage={writing:'Rédaction',review:'Validation éditoriale',complete:'Manuscrit terminé'}[p.stage]||p.stage;info.append(node('p',stage+' : '+p.part+'/'+p.total+(p.attempt?' · tentative '+p.attempt:'')+(p.code?' · '+p.code:'')));}
    if(r.annotation_report){const a=r.annotation_report;const detail=node('details');detail.append(node('summary','Annotations Workspace : '+a.validated+'/'+a.total+' · '+a.requests+' requête(s)'));for(const x of a.reasons||[])detail.append(node('p',x.count+' × '+x.label+' ('+x.code+')'));if(a.reasons?.length)detail.open=true;info.append(detail);}
    if(r.state==='generating'&&r.annotation_progress?.total)info.append(node('p','Annotations : '+r.annotation_progress.done+'/'+r.annotation_progress.total+' scènes traitées.'));
@@ -42,7 +43,7 @@ function render(d){
    if(r.post_id)info.append(node('p','Postiz : '+r.post_id));
    if(r.seo){const details=node('details');details.append(node('summary','Titre, description et mots-clés'),node('p',r.seo.description),node('p',(r.seo.tags||[]).join(' · ')));info.append(details);}
    const actions=node('div',undefined,'actions');if(r.project)actions.append(link('Ouvrir le projet','/?project='+encodeURIComponent(r.project)));if(r.artifact)actions.append(link('Vidéo','/api/autopilot/'+r.id+'/video'));if(r.thumbnail)actions.append(link('Miniature','/api/autopilot/'+r.id+'/thumbnail'));
-   if(r.state==='review'&&r.project&&!r.artifact&&!r.post_id&&r.annotation_report?.provider==='workspace'&&r.annotation_report.validated<r.annotation_report.total){
+   if(['review','failed','dismissed'].includes(r.state)&&r.project&&!r.artifact&&!r.post_id&&r.annotation_report?.provider==='workspace'&&r.annotation_report.validated<=r.annotation_report.total){
      const b=node('button','Reprendre les annotations IA');b.type='button';
      b.onclick=async()=>{if(dirty||d.campaigns.some(c=>c.settings.enabled)){show('Mettez toutes les chaînes en pause et enregistrez avant la reprise.',true);return;}if(!confirm('Reprendre les annotations manquantes et rendre la vidéo localement ? Aucun envoi à Postiz.'))return;b.disabled=true;try{await api('/'+r.id+'/resume',{method:'POST'});show('Reprise réservée : manuscrit et scènes validées conservés.',true);await refresh();}catch(e){show(e.message,true);b.disabled=false;}};actions.append(b);
    }

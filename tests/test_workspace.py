@@ -49,6 +49,18 @@ class TestWorkspace(unittest.TestCase):
                 self.assertEqual(result[1]["annotation_error_code"],"workspace_suspended")
                 self.assertEqual(result[1]["annotation_attempts"],0)
                 direct.assert_not_called()
+    def test_selector_access_and_http_diagnostics_never_retry(self):
+        from io import BytesIO
+        for code in ("workspace_selector","workspace_access","workspace_engine_http"):
+            with self.subTest(code=code),patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
+                error=HTTPError("https://workspace.example",502,"test",{},BytesIO(json.dumps({"reply":"["+code+"]"}).encode()))
+                op=build.return_value
+                op.open.side_effect=[response({"id":7}),error]
+                result,_=scenes("Il pleut.\n\nLa forêt est sombre.")
+                self.assertEqual(result[0]["annotation_error_code"],code)
+                self.assertEqual(result[1]["annotation_error_code"],"workspace_suspended")
+                self.assertEqual(op.open.call_count,2)
+
     def test_timeout_not_replayed(self):
         with patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
             op=build.return_value

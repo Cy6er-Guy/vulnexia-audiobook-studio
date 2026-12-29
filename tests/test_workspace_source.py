@@ -21,10 +21,14 @@ class WorkspaceSourceTests(unittest.TestCase):
         self.source = self.root / "AI_local/Vulnexia-AI-Workspace-main"
         (self.studio / "scripts").mkdir(parents=True)
         shutil.copyfile(SCRIPT, self.studio / "scripts/prepare_workspace.sh")
+        shutil.copyfile(SCRIPT.with_name("patch_workspace_context.py"), self.studio / "scripts/patch_workspace_context.py")
         for filename in FILES:
             p = self.source / filename
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("test build input")
+        from scripts.patch_workspace_context import ENGINE_OLD
+        (self.source / "engine.py").write_text("def invoke():\n    if True:\n"+ENGINE_OLD+"\n")
+        (self.source / "scripts/patch_cli.py").write_text("from pathlib import Path\np=Path('/app/cli/gai.js')\np.write_text('previousMarkdown')\n")
         for filename in ["secrets/api_token", "certs/key.pem", ".env", "data/db.sqlite", ".git/config"]:
             p = self.source / filename
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -45,9 +49,12 @@ class WorkspaceSourceTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((ctx / "server.py").stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE((ctx / "public").stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(ctx.stat().st_mode), 0o700)
+        self.assertIn("VULNEXIA_STUDIO_SELECTOR_DIAGNOSTICS_V1",(ctx/"engine.py").read_text())
+        self.assertNotIn("VULNEXIA_STUDIO_SELECTOR_DIAGNOSTICS_V1",(self.source/"engine.py").read_text())
         self.assertEqual(self.invoke().returncode, 0)
         shutil.rmtree(self.source)
         self.assertEqual(self.invoke().returncode, 0)
+        self.assertEqual((ctx/"engine.py").read_text().count("# VULNEXIA_STUDIO_SELECTOR_DIAGNOSTICS_V1"),1)
     def test_incomplete_source_fails_without_modifying_context(self):
         self.assertEqual(self.invoke().returncode, 0)
         (self.source / "server.py").unlink()

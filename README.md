@@ -907,3 +907,34 @@ docker compose exec -T worker python -c 'from app.autopilot import reserve_resum
 ```
 
 Ne pas cliquer sur les deux commandes de reprise. Aucun changement de quota, de timeout ou de certificat n'est nécessaire pour cette fonctionnalité. 
+
+
+### Workspace : diagnostic du sélecteur Google et reprise persistante
+
+Workspace reste le seul directeur artistique accepté en production autonome. Aucun remplacement par un autre modèle ni tentative de contournement d'un refus d'accès.
+
+Le CLI utilise par défaut `.pWvJNd` et le sélecteur de fin associé à sa version épinglée. Une page qui ne contient pas ce conteneur peut être une page de résultats classique, une interface modifiée ou une page d'accès refusé. Ne jamais utiliser `body`, `main` ni un conteneur de résultats comme réponse IA. Aucun sélecteur alternatif n'est inventé automatiquement.
+
+Le script `prepare_workspace.sh` applique maintenant un patch vérifié au **contexte de build local uniquement** ; le checkout privé Workspace n'est pas modifié. Une version incompatible du patch CLI ou de l'engine arrête la préparation avant le remplacement du contexte. Dans la stack existante, attendre la fin de tous les jobs et mettre toutes les chaînes en pause avant cette mise à jour ciblée :
+
+```bash
+bash scripts/prepare_workspace.sh
+docker compose build workspace
+docker compose up -d --no-build --no-deps --force-recreate --wait workspace
+docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build --no-deps --force-recreate web worker autopilot
+docker compose exec -T worker python -u scripts/check_workspace_ai.py --raw
+docker compose logs --since=10m workspace 2>&1 | grep -E 'Workspace diagnostic|POST /api/v1/ask'
+```
+
+Le test `--raw` utilise uniquement un passage de fiction de test. L'endpoint santé ne teste pas le moteur réel. Les logs structurés contiennent le statut HTTP, les nombres de conteneurs et quelques noms de classes de régions sémantiques ; ils ne contiennent ni le texte de la page, ni les prompts, ni les URL complètes, ni les cookies. Les classes candidates sont des indices, pas des réponses IA confirmées.
+
+- `workspace_selector` : conteneur absent, ambigu, ou sélecteur invalide ; intervention requise. Après avoir **vérifié** les sélecteurs uniques de la réponse IA et de son marqueur de fin sur la page réelle, définir `WORKSPACE_ANSWER_SELECTOR` et éventuellement `WORKSPACE_FOOTER_SELECTOR` dans `.env` et recréer seulement le service Workspace. Laisser vides pour les sélecteurs amont. Puis retester. Ne pas élargir vers les résultats de recherche.
+- `workspace_access` : accès refusé ou interaction requise ; respecter la décision du service, ne pas multiplier les requêtes.
+- `workspace_engine_http` : erreur HTTP Google ; examiner le statut et les logs avant une reprise.
+- `workspace_engine_timeout` et `workspace_unreachable` : erreurs temporaires identifiées, seules éligibles à une reprise différée automatique (hors prévisualisation).
+
+Chaque scène traitée est persistée dans SQLite avant la suivante, avec le rapport d'annotations. Les scènes en attente ou issues des règles locales ne peuvent jamais valider une vidéo autonome. Une reprise explicite peut également rouvrir un incident clôturé sans fichier vidéo ni publication, après contrôle du projet. Elle nécessite toutes les chaînes en pause et n'envoie rien à Postiz.
+
+Les cycles récurrents en configuration inchangée peuvent reprendre automatiquement les annotations manquantes après un délai d'au moins 15 minutes, au maximum deux reprises (15 puis 30 minutes par défaut). Variables : `WORKSPACE_AUTO_RESUME_ATTEMPTS=2` (0 pour désactiver), `WORKSPACE_AUTO_RESUME_MINUTES=15`. Une prévisualisation, une reprise manuelle, un cycle clôturé, une chaîne en pause, un refus d'accès, un sélecteur absent ou une erreur ambiguë ne redémarrent pas automatiquement. Les incidents ouverts liés à l'accès moteur ou au sélecteur suspendent les nouveaux cycles planifiés de toutes les chaînes. Après une reprise automatique réussie, les contrôles techniques et la configuration active de publication restent obligatoires ; un transfert dont le résultat est incertain n'est jamais rejoué.
+
+La recette réelle du sélecteur sur le serveur reste nécessaire : les tests hors ligne vérifient le patch et la reprise, pas la disponibilité actuelle de Google AI Mode.

@@ -110,6 +110,10 @@ GOOGLE_ERRORS={
     "workspace_auth":"authentification Workspace refusée",
     "workspace_busy":"Workspace occupé ou limitation signalée",
     "workspace_engine":"moteur IA Workspace indisponible",
+    "workspace_selector":"conteneur de réponse Google absent, ambigu ou sélecteur invalide",
+    "workspace_access":"accès Google refusé ou interaction requise",
+    "workspace_engine_http":"Google a répondu en erreur HTTP",
+    "workspace_pending":"scène non encore traitée",
     "workspace_suspended":"scène non sollicitée après une erreur Workspace",
     "workspace_engine_timeout":"délai du moteur IA Workspace dépassé",
     "workspace_http":"réponse HTTP/API Workspace invalide",
@@ -362,7 +366,7 @@ class WorkspaceAI(GoogleAI):
             raise GoogleAIError(e.code) from None
 
 
-def scenes(text,language="fr",progress=None,existing=None,response_observer=None):
+def scenes(text,language="fr",progress=None,existing=None,response_observer=None,checkpoint=None):
     mode=google_mode()
     if existing is not None and mode not in ("google_ai","workspace"): raise ValueError("Un fournisseur IA doit être configuré pour reprendre les annotations.")
     provider={"ollama":lambda:Ollama(),"google_ai":lambda:GoogleAI(language),"workspace":lambda:WorkspaceAI(language),"rules":lambda:Rules()}[mode]()
@@ -428,6 +432,7 @@ def scenes(text,language="fr",progress=None,existing=None,response_observer=None
         merged.update(annotation)
         merged.update(id=original["id"],text=chunk)
         out.append(merged)
+        if checkpoint: checkpoint(i,merged)
         if progress: progress(i+1,len(originals))
     if remote and reasons:
         count=sum(reasons.values())

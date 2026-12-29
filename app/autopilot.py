@@ -159,27 +159,43 @@ def resume_project(r,p):
         or len(scenes)!=report.get("total") or not scenes
         or [(x.get("id"),x.get("text")) for x in scenes]!=list(enumerate(split_text(p["text"]),1))
         or any(x.get("annotation_provider") not in {"workspace","rules"} for x in scenes)
-        or not any(x.get("annotation_provider")=="rules" for x in scenes)):
+        ):
         raise ValueError("Le manuscrit ou les annotations ont été modifiés ; reprise automatique refusée.")
     return p
 
-def reserve_resume(ident,campaign="default"):
-    """Reserve the existing manuscript, retry missing annotations, render locally only."""
+TRANSIENT_RESUME={"workspace_engine_timeout","workspace_unreachable"}
+def resume_limit(): return max(0,min(2,int(os.getenv("WORKSPACE_AUTO_RESUME_ATTEMPTS","2"))))
+def retry_delay(): return max(15,min(120,int(os.getenv("WORKSPACE_AUTO_RESUME_MINUTES","15"))))*60
+
+def resumable_failure(report):
+    codes={x["code"] for x in report.get("reasons",[])}
+    return bool(codes & TRANSIENT_RESUME) and codes <= TRANSIENT_RESUME|{"workspace_pending","workspace_suspended"}
+
+def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
+    """Reserve the same manuscript; manual recovery stays local, automatic requires unchanged active settings."""
     from .providers.llm import google_mode
     if google_mode()!="workspace": raise ValueError("Le provider Workspace doit être configuré.")
     token=uuid.uuid4().hex
     with db.connection() as c:
         tables(c); c.execute("BEGIN IMMEDIATE")
         settings_rows=list(c.execute("SELECT body FROM auto_settings"))+list(c.execute("SELECT body FROM auto_campaigns"))
-        if any(json.loads(row[0]).get("enabled") for row in settings_rows):
+        if not automatic and any(json.loads(row[0]).get("enabled") for row in settings_rows):
             raise ValueError("Mettre toutes les chaînes en pause avant la reprise.")
         rows=[json.loads(row[0]) for row in c.execute("SELECT body FROM auto_runs")]
         r=next((x for x in rows if x["id"]==ident and x.get("campaign","default")==campaign),None)
         report=(r or {}).get("annotation_report") or {}
-        if (not r or r["state"]!="review" or r.get("artifact") or r.get("post_id") or not r.get("project")
+        if (not r or r["state"] not in ({"review"} if automatic else {"review","failed","dismissed"}) or r.get("artifact") or r.get("post_id") or not r.get("project")
             or r.get("kind")=="derived" or report.get("provider")!="workspace"
-            or not report.get("total") or report.get("validated",0)>=report["total"]):
+            or not report.get("total") or report.get("validated",0)>report["total"]):
             raise ValueError("Aucune annotation Workspace incomplète éligible à la reprise.")
+        if automatic:
+            cfg=(c.execute("SELECT body FROM auto_settings WHERE id=1").fetchone() if campaign=="default"
+                 else c.execute("SELECT body FROM auto_campaigns WHERE id=?",(campaign,)).fetchone())
+            current=Settings.model_validate(json.loads(cfg[0])).model_dump() if cfg else {}
+            if (r.get("preview") or not current.get("enabled") or current!=r["settings"]
+                or not resumable_failure(report) or r.get("auto_resumes",0)>=resume_limit()
+                or not r.get("resume_after") or r["resume_after"]>(now if now is not None else time.time())):
+                raise ValueError("Reprise différée non éligible.")
         if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
             raise ValueError("Un cycle ou incident est encore actif.")
         row=c.execute("SELECT body FROM projects WHERE id=?",(r["project"],)).fetchone()
@@ -187,7 +203,8 @@ def reserve_resume(ident,campaign="default"):
         p=resume_project(r,json.loads(row[0]))
         if p["status"]!="failed": raise ValueError("Le projet doit être en échec, sans traitement parallèle.")
         p.update(status="queued",job_id=token,queued_at=time.time(),error=None)
-        r.update(state="queued",resume_job=token,resume_created=time.time(),error=None)
+        r.update(state="queued",resume_job=token,resume_created=time.time(),error=None,resume_after=None,resume_automatic=automatic)
+        if automatic: r["auto_resumes"]=r.get("auto_resumes",0)+1
         c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
         c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
     try:
@@ -311,11 +328,11 @@ def reconcile():
                 latest.update(state="uncertain" if uncertain else "review" if manual else "failed",
                               error="Job interrompu : "+status)
                 if latest.get("delivery_job"): latest["delivery_retryable"]=not uncertain
-                if latest.get("resume_job") and not latest.get("delivery_job") and latest.get("project"):
+                if not latest.get("delivery_job") and latest.get("project"):
                     project_row=c.execute("SELECT body FROM projects WHERE id=?",(latest["project"],)).fetchone()
                     if project_row:
                         p=json.loads(project_row[0])
-                        if p.get("job_id")==latest["resume_job"] and p["status"] in {"queued","running"}:
+                        if p.get("job_id")== (latest.get("resume_job") or latest["id"]) and p["status"] in {"queued","running"}:
                             p.update(status="failed",error=latest["error"])
                             c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
                 c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(latest),r["id"]))
@@ -323,6 +340,23 @@ def reconcile():
 def tick(now=None):
     reconcile()
     now=now or dt.datetime.now(UTC)
+    rows=history(1000)
+    # Shared engine: a refusal or incompatible page must stop scheduled traffic across channels.
+    hard={"workspace_access","workspace_selector","workspace_engine_http","workspace_busy","workspace_auth",
+          "workspace_config","workspace_tls","workspace_transport","workspace_engine"}
+    for r in rows:
+        if r["state"] not in BLOCK: continue
+        codes={x["code"] for x in (r.get("annotation_report") or {}).get("reasons",[])}
+        error=r.get("error") or ""
+        if codes & hard or any(re.search(r"\b"+code+r"\b",error) for code in hard):
+            return
+    # Do not retry previews, closed incidents or refused/ambiguous requests.
+    for r in rows:
+        if r["state"]=="review" and r.get("resume_after") and r["resume_after"]<=now.timestamp():
+            try:
+                reserve_resume(r["id"],r.get("campaign","default"),automatic=True,now=now.timestamp())
+                return
+            except ValueError: pass
     pending=[]
     for c in campaigns():
         s=c["settings"]
@@ -443,36 +477,53 @@ def validate(path,target,short):
         raise ValueError("Niveau sonore hors tolérance")
     return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"fps":float(config.FPS),"decode":"ok"}
 
+def annotation_report(annotated,mode):
+    from .providers.llm import GOOGLE_ERRORS
+    reasons=Counter(x.get("annotation_error_code") or "provider_mismatch" for x in annotated if x.get("annotation_provider")!="workspace")
+    return {"provider":mode,"total":len(annotated),
+        "validated":sum(x.get("annotation_provider")=="workspace" for x in annotated),
+        "requests":sum(x.get("annotation_attempts",0) for x in annotated),
+        "reasons":[{"code":code,"count":count,"label":GOOGLE_ERRORS.get(code,"Provider Workspace requis")} for code,count in reasons.items()]}
+
 def annotate_project(ident, project, settings, resume_token=None):
-    """Persist all results before deciding whether autonomous publication is safe."""
-    from .providers.llm import scenes, google_mode, GOOGLE_ERRORS
-    pid=project["id"]
-    db.change(pid,lambda p:p.update(status="running",operation={"kind":"analyze","scene_id":None,"component":None},job_id=resume_token or ident,queued_at=time.time()))
-    mode=google_mode()
-    update(ident,annotation_progress={"done":0,"total":0})
+    """Checkpoint each scene before the next request, including the pending scene layout."""
+    from .providers.llm import scenes, google_mode, split_text, Rules
+    pid=project["id"]; mode=google_mode()
+    if mode!="workspace": raise ValueError("Le provider Workspace doit être configuré.")
+    if resume_token:
+        partial=[dict(x) for x in project["scenes"]]
+    else:
+        partial=[dict(Rules().annotate(chunk),id=i,text=chunk,annotation_error_code="workspace_pending",annotation_attempts=0)
+                 for i,chunk in enumerate(split_text(project["text"]),1)]
+    def save_checkpoint():
+        with db.connection() as c:
+            tables(c); c.execute("BEGIN IMMEDIATE")
+            p=json.loads(c.execute("SELECT body FROM projects WHERE id=?",(pid,)).fetchone()[0])
+            r=json.loads(c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()[0])
+            p.update(scenes=partial,status="running",operation={"kind":"analyze","scene_id":None,"component":None},
+                     job_id=resume_token or ident,queued_at=time.time())
+            r["annotation_report"]=annotation_report(partial,mode)
+            c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),pid))
+            c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
+    save_checkpoint()
+    update(ident,annotation_progress={"done":0,"total":len(partial)})
     def progress(done,total):
         update(ident,annotation_progress={"done":done,"total":total})
         db.change(pid,lambda p:p.update(progress=round(done/max(total,1)*95)))
+    def checkpoint(i,scene):
+        partial[i]=dict(scene)
+        if resume_token:
+            partial[i]["annotation_attempts"]=project["scenes"][i].get("annotation_attempts",0)+scene.get("annotation_attempts",0)
+        save_checkpoint()
     if resume_token:
-        if mode!="workspace": raise ValueError("Le provider Workspace doit être configuré.")
-        annotated,warnings=scenes(project["text"],settings["language"],progress,existing=project["scenes"])
+        annotated,warnings=scenes(project["text"],settings["language"],progress,existing=project["scenes"],checkpoint=checkpoint)
         for previous,scene in zip(project["scenes"],annotated):
             if previous.get("annotation_provider")=="rules":
                 scene["annotation_attempts"]=previous.get("annotation_attempts",0)+scene.get("annotation_attempts",0)
     else:
-        annotated,warnings=scenes(project["text"],settings["language"],progress)
-    reasons=Counter()
-    for scene in annotated:
-        if scene.get("annotation_provider")!="workspace":
-            code=scene.get("annotation_error_code") or "provider_mismatch"
-            reasons[code]+=1
-    report={
-        "provider":mode,"total":len(annotated),
-        "validated":sum(scene.get("annotation_provider")=="workspace" for scene in annotated),
-        "requests":sum(scene.get("annotation_attempts",0) for scene in annotated),
-        "reasons":[{"code":code,"count":count,"label":
-                    GOOGLE_ERRORS.get(code,"Provider Workspace requis")} for code,count in reasons.items()],
-    }
+        annotated,warnings=scenes(project["text"],settings["language"],progress,checkpoint=checkpoint)
+    report=annotation_report(annotated,mode)
+    reasons={r["code"]:r["count"] for r in report["reasons"]}
     blocked=not annotated or bool(reasons)
     # The manuscript and partial annotations remain available for manual recovery.
     # Do not mark heuristic annotations as validated or start a render on failure.
@@ -481,12 +532,18 @@ def annotate_project(ident, project, settings, resume_token=None):
              + " ; publication bloquée") if blocked else None
     if not blocked:
         for scene in annotated:
-            scene["visual_style"]=settings["style"]
-            scene["visual_prompt"]=STYLES[settings["style"]]+", "+scene["visual_prompt"]
+            if scene.get("visual_style")!=settings["style"]:
+                scene["visual_style"]=settings["style"]
+                scene["visual_prompt"]=STYLES[settings["style"]]+", "+scene["visual_prompt"]
     saved=db.change(pid,lambda p:p.update(scenes=annotated,warnings=warnings,
         status="failed" if blocked else "running",error=message,
         progress=100 if blocked else 95))
-    update(ident,annotation_report=report)
+    with db.connection() as c:
+        r=json.loads(c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()[0])
+    after=(time.time()+retry_delay()*2**r.get("auto_resumes",0)
+           if blocked and not r.get("preview") and (not r.get("resume_job") or r.get("resume_automatic"))
+           and resumable_failure(report) and r.get("auto_resumes",0)<resume_limit() else None)
+    update(ident,annotation_report=report,resume_after=after)
     log.info("Autopilot %s annotation %s/%s provider=%s requests=%s reasons=%s",
              ident,report["validated"],report["total"],mode,report["requests"],dict(reasons))
     if blocked: raise ValueError(message)
@@ -555,7 +612,7 @@ def execute(ident,resume_token=None):
         thumbnail(artifact,thumb,seo["title"],short)
         update(ident,seo=seo,thumbnail=thumb.name)
         current=settings(campaign)
-        if resume_token or s["publication"]=="local" or not current["enabled"] or current!=s:
+        if (resume_token and not r.get("resume_automatic")) or s["publication"]=="local" or not current["enabled"] or current!=s:
             update(ident,state="validated"); return
         client=Postiz()
         update(ident,state="uploading")

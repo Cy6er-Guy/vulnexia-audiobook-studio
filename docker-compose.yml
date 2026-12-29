@@ -90,6 +90,8 @@ services:
       APP_PASSWORD_FILE: /app/secrets/admin_password
       APP_API_TOKEN_FILE: /app/secrets/api_token
       CONTEXT_CHARS: "6000"
+      GAI_SELECTOR_ANSWER: "${WORKSPACE_ANSWER_SELECTOR:-}"
+      GAI_SELECTOR_FOOTER: "${WORKSPACE_FOOTER_SELECTOR:-}"
     depends_on:
       workspace-init:
         condition: service_completed_successfully

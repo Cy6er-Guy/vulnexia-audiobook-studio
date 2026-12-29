@@ -55,6 +55,48 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(a.history()[0]["state"],"review")
         self.assertEqual(db.get(self.p["id"])["scenes"][0],self.first)
         self.assertNotEqual(a.reserve_resume(self.ident)["resume_job"],r["resume_job"])
+    def test_dismissed_incident_can_be_explicitly_resumed(self):
+        a.update(self.ident,state="dismissed")
+        self.assertEqual(a.reserve_resume(self.ident)["state"],"queued")
+
+    def test_checkpoint_survives_interruption(self):
+        from app.providers.llm import GoogleAIError
+        r=a.reserve_resume(self.ident)
+        def interruption(text,lang,progress,existing=None,checkpoint=None):
+            scene=dict(self.second,annotation_provider="workspace",annotation_attempts=1)
+            scene.pop("annotation_error_code")
+            checkpoint(1,scene)
+            raise RuntimeError("interrupted")
+        with patch("app.providers.llm.scenes",side_effect=interruption),patch("app.autopilot.shutil.disk_usage",return_value=MagicMock(free=3*1024**3)):
+            a.execute(self.ident,r["resume_job"])
+        self.assertEqual(a.history()[0]["annotation_report"]["validated"],2)
+        self.assertEqual(db.get(self.p["id"])["scenes"][1]["annotation_provider"],"workspace")
+        self.assertEqual(a.reserve_resume(self.ident)["state"],"queued")
+
+    def test_deferred_recovery_requires_unchanged_active_nonpreview_and_transient_code(self):
+        s=dict(self.s,enabled=True)
+        a.save(a.Settings.model_validate(s))
+        report=dict(a.history()[0]["annotation_report"],reasons=[{"code":"workspace_engine_timeout","count":1}])
+        a.update(self.ident,preview=False,settings=s,annotation_report=report,resume_after=100)
+        with self.assertRaises(ValueError): a.reserve_resume(self.ident,automatic=True,now=99)
+        for code in ("workspace_access","workspace_selector","workspace_engine","workspace_busy","workspace_transport"):
+            a.update(self.ident,annotation_report=dict(report,reasons=[{"code":code,"count":1}]))
+            with self.assertRaises(ValueError): a.reserve_resume(self.ident,automatic=True,now=100)
+        a.update(self.ident,annotation_report=report)
+        a.save(a.Settings.model_validate(dict(s,enabled=False)))
+        with self.assertRaises(ValueError): a.reserve_resume(self.ident,automatic=True,now=100)
+        a.save(a.Settings.model_validate(s))
+        with patch.dict(a.os.environ,{"WORKSPACE_AUTO_RESUME_ATTEMPTS":"2"}):
+            self.assertTrue(a.reserve_resume(self.ident,automatic=True,now=100)["resume_automatic"])
+        self.assertEqual(a.history()[0]["auto_resumes"],1)
+
+    def test_scheduler_stops_shared_engine_on_access_or_selector_block(self):
+        for code in ("workspace_access","workspace_selector"):
+            a.update(self.ident,annotation_report=dict(a.history()[0]["annotation_report"],reasons=[{"code":code,"count":1}]))
+            with patch.object(a,"reconcile"),patch.object(a,"reserve") as reserve,patch.object(a,"reserve_resume") as resume:
+                a.tick()
+                reserve.assert_not_called();resume.assert_not_called()
+
     def test_active_campaign_or_modified_manuscript_rejected(self):
         a.save(a.Settings.model_validate(dict(self.s,enabled=True)))
         with self.assertRaisesRegex(ValueError,"pause"): a.reserve_resume(self.ident)
