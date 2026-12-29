@@ -50,6 +50,8 @@ for file in "${files[@]}"; do
   install -m 644 "$source_dir/$file" "$stage/$file"
 done
 python3 scripts/patch_workspace_context.py "$stage"
+install -m 644 scripts/workspace_ollama.py "$stage/workspace_ollama.py"
+python3 scripts/patch_workspace_ollama.py "$stage"
 # This context contains only the explicit allowlist already; exclusions are defense in depth.
 printf '%s\n' '.vulnexia-staged' 'data/' 'certs/' 'secrets/' '.env*' '.git' '*.pem' '*.key' > "$stage/.dockerignore"
 touch "$stage/.vulnexia-staged"

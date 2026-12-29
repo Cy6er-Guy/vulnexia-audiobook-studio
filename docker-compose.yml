@@ -90,8 +90,13 @@ services:
       APP_PASSWORD_FILE: /app/secrets/admin_password
       APP_API_TOKEN_FILE: /app/secrets/api_token
       CONTEXT_CHARS: "6000"
+      WORKSPACE_ENGINE: "${WORKSPACE_ENGINE:-google_ai}"
+      WORKSPACE_OLLAMA_MODEL: "${WORKSPACE_OLLAMA_MODEL:-qwen2.5:7b}"
+      WORKSPACE_OLLAMA_THREADS: "${WORKSPACE_OLLAMA_THREADS:-4}"
+      WORKSPACE_OLLAMA_TIMEOUT: "${WORKSPACE_OLLAMA_TIMEOUT:-600}"
       GAI_SELECTOR_ANSWER: "${WORKSPACE_ANSWER_SELECTOR:-}"
       GAI_SELECTOR_FOOTER: "${WORKSPACE_FOOTER_SELECTOR:-}"
+    networks: [default, workspace-ai-private]
     depends_on:
       workspace-init:
         condition: service_completed_successfully
@@ -128,6 +133,27 @@ services:
     cpus: 4
     mem_limit: 5g
     restart: unless-stopped
+  # Separate text model, accessible only to Workspace. No host port.
+  workspace-ollama:
+    image: ollama/ollama:0.6.8
+    profiles: ["workspace-local"]
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_MAX_QUEUE: "4"
+      WORKSPACE_OLLAMA_MODEL: "${WORKSPACE_OLLAMA_MODEL:-qwen2.5:7b}"
+    volumes: [workspace-ollama-models:/root/.ollama]
+    networks: [workspace-ai-private]
+    cpus: ${WORKSPACE_OLLAMA_CPUS:-4}
+    mem_limit: ${WORKSPACE_OLLAMA_MEMORY:-10g}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
   # Postiz and Temporal share this Compose project; no fixed container names.
   postiz:
     image: ${POSTIZ_IMAGE:-ghcr.io/gitroomhq/postiz-app:latest}
@@ -265,6 +291,7 @@ volumes:
   workspace-certs:
   workspace-secrets:
   workspace-client:
+  workspace-ollama-models:
   postiz-config:
   postiz-uploads:
   postiz-db:
@@ -272,5 +299,7 @@ volumes:
   postiz-temporal-db:
   postiz-temporal-search:
 networks:
+  workspace-ai-private:
+    driver: bridge
   postiz-private:
     driver: bridge

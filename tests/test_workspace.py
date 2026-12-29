@@ -61,6 +61,18 @@ class TestWorkspace(unittest.TestCase):
                 self.assertEqual(result[1]["annotation_error_code"],"workspace_suspended")
                 self.assertEqual(op.open.call_count,2)
 
+    def test_local_engine_diagnostic_codes(self):
+        from io import BytesIO
+        for marker,code in (("workspace_config","workspace_config"),("workspace_transport","workspace_transport"),("workspace_ollama_unreachable","workspace_unreachable")):
+            with self.subTest(code=code),patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
+                error=HTTPError("https://workspace.example",502,"test",{},BytesIO(json.dumps({"reply":"["+marker+"]"}).encode()))
+                op=build.return_value
+                op.open.side_effect=[response({"id":7}),error]
+                result,_=scenes("Il pleut.\n\nLa forêt est sombre.")
+                self.assertEqual(result[0]["annotation_error_code"],code)
+                self.assertEqual(result[1]["annotation_error_code"],"workspace_suspended")
+                self.assertEqual(op.open.call_count,2)
+
     def test_timeout_not_replayed(self):
         with patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
             op=build.return_value

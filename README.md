@@ -942,6 +942,42 @@ Après mise à jour, les anciens incidents `workspace_selector` ne sont pas auto
 
 La recette réelle du sélecteur sur le serveur reste nécessaire : les tests hors ligne vérifient le patch et la reprise, pas la disponibilité actuelle de Google AI Mode.
 
+
+### Moteur texte local derrière Workspace : Ollama + Qwen 2.5 7B
+
+Le Studio reste en `LLM_PROVIDER=workspace` : l'API HTTPS authentifiée, ses certificats, les conversations et les contrôles éditoriaux ne changent pas. Workspace choisit explicitement son moteur via `WORKSPACE_ENGINE`. Aucun retour automatique vers Google n'est effectué si Ollama est indisponible. Le modèle ne crée ni image, ni audio, ni vidéo ; Piper, le moteur graphique et FFmpeg gardent leurs rôles.
+
+Configuration conseillée pour un serveur CPU avec environ 32 Gio de RAM et au moins 12 Gio de disque libre avant le téléchargement (marge pour l'image et le modèle) :
+
+```dotenv
+LLM_PROVIDER=workspace
+INSTALL_GOOGLE_AI=0
+WORKSPACE_ENGINE=ollama
+COMPOSE_PROFILES=workspace-local
+WORKSPACE_OLLAMA_MODEL=qwen2.5:7b
+WORKSPACE_OLLAMA_THREADS=4
+WORKSPACE_OLLAMA_CPUS=4
+WORKSPACE_OLLAMA_MEMORY=10g
+WORKSPACE_OLLAMA_TIMEOUT=600
+WORKSPACE_TIMEOUT=700
+```
+
+Ne pas écraser le fichier `.env` existant, ni dupliquer les variables ; ajouter le profil à une liste `COMPOSE_PROFILES` existante si nécessaire. Le modèle quantifié occupe environ 4,7 Go sur disque (hors image et cache). Le service a une limite de 10 Gio, une seule requête active, un contexte de 8192 tokens et aucun port publié. La limite n'est pas une garantie de performance : mesurer CPU, RAM et temps de génération sur le serveur. L'ancien service Ollama du profil `llm` n'est pas requis et ne doit pas être démarré pour cette intégration. Le réseau dédié permet le téléchargement initial, puis les inférences ne nécessitent plus Internet.
+
+Migration d'une installation existante : mettre toutes les chaînes en pause, attendre la fin de chaque traitement, sauvegarder `.env` et récupérer les sources mises à jour sans supprimer de volumes. Exécuter :
+
+```bash
+bash start.sh local-ai
+docker compose exec -T worker python -u scripts/check_workspace_ai.py --health-only --expect-engine ollama
+docker compose exec -T worker python -u scripts/check_workspace_ai.py --manuscript --expect-engine ollama
+docker compose exec -T worker python -u scripts/check_workspace_ai.py --multi --expect-engine ollama
+docker stats --no-stream $(docker compose ps -q workspace-ollama)
+```
+
+Le téléchargement se fait une fois via `ollama pull` si le modèle est absent ; `workspace-ollama-models` préserve les poids. Le lancement vérifie l'absence de campagne active et de jobs RQ avant le redémarrage ciblé. Le diagnostic santé confirme le backend configuré, pas l'inférence. Les tests de manuscrit et d'annotations sont synthétiques, sans publication. En cas d'échec, consulter les logs de Workspace et de workspace-ollama ; ne pas réactiver les campagnes avant validation d'une prévisualisation complète. Une ancienne erreur Google n'est pas automatiquement rejouée : clôturer explicitement l'incident après vérification, puis lancer un nouveau test local.
+
+Les commandes `start.sh up` et `start.sh upgrade` préparent aussi le modèle lorsque le moteur local est sélectionné. Pour revenir au moteur précédent, remettre `WORKSPACE_ENGINE=google_ai` et retirer le profil `workspace-local` de la liste, puis recréer Workspace après avoir arrêté les cycles. Arrêter explicitement `docker compose --profile workspace-local stop workspace-ollama` si le service n'est plus utilisé. Ne supprimer aucun volume.
+
 ### Contrôle éditorial avant export et publication
 
 Le manuscrit Autopilot est vérifié localement avant la validation Workspace, puis avant le rendu et tout transfert Postiz. Les commentaires de type « Si vous souhaitez orienter la suite », listes Markdown, liens et répétitions exactes de paragraphes substantiels sont détectés : une réécriture bornée est tentée lors de la rédaction, sinon le cycle est bloqué. Le texte n'est pas tronqué ni modifié silencieusement. Les règles sont conservatrices et ne remplacent pas une écoute humaine.

@@ -22,12 +22,16 @@ class WorkspaceSourceTests(unittest.TestCase):
         (self.studio / "scripts").mkdir(parents=True)
         shutil.copyfile(SCRIPT, self.studio / "scripts/prepare_workspace.sh")
         shutil.copyfile(SCRIPT.with_name("patch_workspace_context.py"), self.studio / "scripts/patch_workspace_context.py")
+        for name in ("patch_workspace_ollama.py","workspace_ollama.py"):
+            shutil.copyfile(SCRIPT.with_name(name), self.studio / "scripts" / name)
         for filename in FILES:
             p = self.source / filename
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("test build input")
         from scripts.patch_workspace_context import ENGINE_OLD
-        (self.source / "engine.py").write_text("def invoke():\n    if True:\n"+ENGINE_OLD+"\n")
+        (self.source / "engine.py").write_text("import os\ndef invoke(prompt):\n    if True:\n"+ENGINE_OLD+"\n")
+        (self.source / "server.py").write_text("import os\ndef health():\n    return {'engine':'google_ai_search_cli'}\n")
+        (self.source / "Dockerfile").write_text("COPY server.py extract.py engine.py links.py openapi.json ./\n")
         (self.source / "scripts/patch_cli.py").write_text("from pathlib import Path\np=Path('/app/cli/gai.js')\np.write_text('previousMarkdown')\n")
         for filename in ["secrets/api_token", "certs/key.pem", ".env", "data/db.sqlite", ".git/config"]:
             p = self.source / filename
@@ -45,7 +49,7 @@ class WorkspaceSourceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         ctx = self.studio / "workspace-build-context"
         actual = {str(p.relative_to(ctx)) for p in ctx.rglob("*") if p.is_file()}
-        self.assertEqual(actual, set(FILES) | {".dockerignore", ".vulnexia-staged"})
+        self.assertEqual(actual, set(FILES) | {".dockerignore", ".vulnexia-staged","workspace_ollama.py"})
         self.assertEqual(stat.S_IMODE((ctx / "server.py").stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE((ctx / "public").stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(ctx.stat().st_mode), 0o700)
@@ -79,8 +83,10 @@ class WorkspaceSourceTests(unittest.TestCase):
                 data=dict(baseline,**changes)
                 ns={"EngineError":RuntimeError,"proc":SimpleNamespace(returncode=1),
                     "answer":"","diagnostic":"GAI_DIAGNOSTIC "+json.dumps(data)}
+                from unittest.mock import patch
                 exec(engine,ns)
-                with self.assertRaisesRegex(RuntimeError,expected): ns["invoke"]()
+                with patch.dict(os.environ,{"WORKSPACE_ENGINE":"google_ai"}):
+                    with self.assertRaisesRegex(RuntimeError,expected): ns["invoke"]("test")
 
     def test_upgrade_v1_context_is_idempotent(self):
         from scripts.patch_workspace_context import MARK,CLI_PATCH,ENGINE_INSERT,patch_context
@@ -92,6 +98,28 @@ class WorkspaceSourceTests(unittest.TestCase):
         self.assertIn("workspace_response_missing",first[1])
         patch_context(self.source)
         self.assertEqual(first,[(self.source/f).read_text() for f in ("scripts/patch_cli.py","engine.py")])
+
+    def test_local_backend_dispatch_and_health_no_google_fallback(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock,patch
+        self.assertEqual(self.invoke().returncode,0)
+        ctx=self.studio/"workspace-build-context"
+        engine=(ctx/"engine.py").read_text()
+        server=(ctx/"server.py").read_text()
+        ns={"EngineError":RuntimeError}
+        exec(engine,ns);exec(server,ns)
+        adapter=MagicMock()
+        adapter.generate_ollama.return_value=("Texte",False)
+        with patch.dict(sys.modules,{"workspace_ollama":adapter}),patch.dict(os.environ,{"WORKSPACE_ENGINE":"ollama"}):
+            self.assertEqual(ns["health"]()["engine"],"ollama")
+            self.assertEqual(ns["invoke"]("test"),("Texte",False))
+            adapter.generate_ollama.assert_called_once_with("test",RuntimeError)
+            adapter.generate_ollama.side_effect=RuntimeError("local failure")
+            with self.assertRaisesRegex(RuntimeError,"local failure"): ns["invoke"]("test")
+        with patch.dict(os.environ,{"WORKSPACE_ENGINE":"invalid"}):
+            self.assertEqual(ns["health"]()["engine"],"invalid")
+            with self.assertRaisesRegex(RuntimeError,"workspace_config"): ns["invoke"]("test")
 
     def test_incomplete_source_fails_without_modifying_context(self):
         self.assertEqual(self.invoke().returncode, 0)

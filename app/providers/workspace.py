@@ -70,6 +70,9 @@ class WorkspaceClient:
             code = ("workspace_auth" if status in (401, 403) else
                     "workspace_busy" if status in (409, 429, 503) else
                     "workspace_busy" if status == 502 and "occupé" in detail else
+                    "workspace_config" if status == 502 and "[workspace_config]" in detail else
+                    "workspace_transport" if status == 502 and "[workspace_transport]" in detail else
+                    "workspace_unreachable" if status == 502 and "[workspace_ollama_unreachable]" in detail else
                     "workspace_access" if status == 502 and "[workspace_access]" in detail else
                     "workspace_selector" if status == 502 and "[workspace_selector]" in detail else
                     "workspace_response_missing" if status == 502 and "[workspace_response_missing]" in detail else

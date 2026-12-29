@@ -14,11 +14,15 @@ if __name__=="__main__":
     parser.add_argument("--health-only",action="store_true",help="Validate HTTPS and API authentication without contacting Google")
     parser.add_argument("--raw",action="store_true",help="Print bounded raw replies for the synthetic test only (no real books or credentials)")
     parser.add_argument("--manuscript",action="store_true",help="Test original fiction writing and editorial validation (no rendering or publication)")
+    parser.add_argument("--expect-engine",choices=["ollama","google_ai_search_cli"],help="Fail before inference if the selected Workspace backend differs")
     args=parser.parse_args()
     os.environ["LLM_PROVIDER"]="workspace"
     try:
         health=WorkspaceClient().health()
-        print("API Workspace:",health.get("status"),"Version:",health.get("api_version"))
+        print("API Workspace:",health.get("status"),"Version:",health.get("api_version"),"Moteur:",health.get("engine"),flush=True)
+        if args.expect_engine and health.get("engine")!=args.expect_engine:
+            print("Moteur Workspace inattendu : aucun test lancé.",flush=True)
+            sys.exit(1)
     except WorkspaceError as e:
         print("API Workspace:",e.code)
         sys.exit(1)
