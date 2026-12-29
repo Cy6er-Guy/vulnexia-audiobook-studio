@@ -38,6 +38,40 @@ def assert_narration(text):
     issues=narration_issues(text)
     if issues: raise ValueError("Manuscrit non publiable : "+", ".join(issues))
 
+BRIEF_MARKER = re.compile(r"\b(?:thème éditorial|concept central|adn narratif|editorial brief|editorial theme)\b",re.I)
+NO_IMAGE_TEXT = "no visible text, typography, captions, logos, signatures or watermarks"
+
+def assert_no_brief_copy(value,brief,minimum=6):
+    """Reject copied editorial instructions, not ordinary shared genre keywords."""
+    if not isinstance(value,str): return
+    if BRIEF_MARKER.search(value):
+        raise ValueError("Consigne éditoriale présente dans le contenu public.")
+    words=lambda x: re.findall(r"[^\W_]+",x.casefold())
+    body=words(value); source=words(brief or "")
+    if len(source)<3: return
+    # Short complete brief (>=3 words) or long copied fragments.
+    n=min(minimum,len(source))
+    if len(body)<n: return
+    fragments={tuple(source[i:i+n]) for i in range(len(source)-n+1)}
+    if any(tuple(body[i:i+n]) in fragments for i in range(len(body)-n+1)):
+        raise ValueError("Texte du thème éditorial recopié dans le contenu public.")
+
+def assert_seo_isolated(seo,brief):
+    assert_publishable_metadata(seo)
+    norm=lambda x: " ".join(re.findall(r"[^\W_]+",x.casefold()))
+    title=norm(seo["title"].removesuffix(" #Shorts"))
+    if brief and title==norm(brief):
+        raise ValueError("Le titre ne doit pas être le thème éditorial.")
+    # A long Markdown brief can contain a short title-like heading after a colon.
+    # Reject those headings in the actual video title, even below the n-gram size.
+    for heading in re.findall(r"(?m)^\s*#{1,6}\s+([^\n]+)",brief or ""):
+        for fragment in (heading,heading.split(":")[-1]):
+            phrase=norm(fragment)
+            if len(phrase.split())>=3 and (" "+phrase+" ") in (" "+title+" "):
+                raise ValueError("Le titre reprend un en-tête du thème éditorial.")
+    for value in (seo["title"],seo["description"],*seo["tags"]):
+        assert_no_brief_copy(value,brief)
+
 DISCLOSURE={
     "fr":"Histoire originale, narration et illustrations assistées par IA.",
     "en":"Original story, AI-assisted narration and illustrations.",
@@ -80,10 +114,8 @@ def metadata(project,settings,short):
     language=settings["language"]
     suffix=" #Shorts" if short else ""
     label=STORY_LABEL[language]
-    name=" ".join(settings.get("name", "").split())[:65].strip()
-    safe_name=name if name and not narration_issues(name) and not re.search(r"^#+|\*\*",name) else ""
-    # Preview-only fallback. Never copy the editorial brief or raw project title.
-    fallback={"title":((safe_name+" — " if safe_name else "")+label+suffix)[:100],
+    # Preview-only fallback. Never copy channel name, editorial brief or project title.
+    fallback={"title":label+suffix,
               "description":label+". "+DISCLOSURE[language],
               "tags":[label],"source":"local"}
     try:
@@ -92,6 +124,7 @@ def metadata(project,settings,short):
         reply=WorkspaceClient().ask("Return exactly three labeled lines in "+language+
             ": title: (3-85 characters, specific to this fictional plot), description: (one clean paragraph, max 900 characters), "
             "tags: (5-12 comma-separated relevant keywords). No Markdown, headings, follow-up, or editorial brief. "
+            "Invent a distinct story title from the plot or characters; never a theme label, date, channel name or production format. "
             "Do not invent facts or misleading promises. Story data only: "+json.dumps(excerpt,ensure_ascii=False))
         obj=_metadata_fields(reply)
         title,desc,tags=(obj[k] for k in ("title","description","tags"))
@@ -104,7 +137,7 @@ def metadata(project,settings,short):
         if not 5<=len(clean)<=12: raise ValueError()
         seo={"title":title.strip()+suffix,"description":desc.strip()+"\n\n"+DISCLOSURE[language],
              "tags":clean,"source":"workspace"}
-        assert_publishable_metadata(seo)
+        assert_seo_isolated(seo,settings.get("topic",""))
         return seo
     except Exception:
         return fallback

@@ -82,6 +82,32 @@ class FactoryTests(unittest.TestCase):
             c.return_value.ask.return_value=reply
             data=editorial.metadata({"title":"Test","text":"Une histoire."},a.Settings().model_dump(),False)
         self.assertEqual(data["source"],"local")
+    def test_private_brief_is_not_used_as_public_title(self):
+        brief="# THÈME ÉDITORIAL : une anthologie de récits originaux doux et contemplatifs"
+        seo={"title":"Une anthologie de récits originaux doux et contemplatifs",
+             "description":"Un récit original.","tags":["conte","nuit","récit","magie","château"],"source":"workspace"}
+        with self.assertRaisesRegex(ValueError,"thème éditorial"):
+            editorial.assert_seo_isolated(seo,brief)
+        seo["title"]="Les Nuits Lumineuses — Conte du soir"
+        with self.assertRaisesRegex(ValueError,"en-tête"):
+            editorial.assert_seo_isolated(seo,"# THÈME ÉDITORIAL : LES NUITS LUMINEUSES\n\n"+brief)
+        seo["title"]="Le secret de la lanterne"
+        editorial.assert_seo_isolated(seo,brief)
+        with self.assertRaises(ValueError):
+            editorial.assert_no_brief_copy("A scene, une anthologie de récits originaux doux et contemplatifs",brief)
+        with patch.object(editorial,"WorkspaceClient") as c:
+            c.return_value.ask.return_value="title: Le secret de la lanterne\ndescription: Une enfant trouve une lanterne mystérieuse.\ntags: conte, nuit, récit, magie, lanterne"
+            data=editorial.metadata({"title":brief,"text":"Une enfant trouve une lanterne mystérieuse."},a.Settings(topic=brief).model_dump(),False)
+            self.assertEqual(data["title"],"Le secret de la lanterne")
+            self.assertNotIn(brief,c.return_value.ask.call_args.args[0])
+            self.assertNotIn("THÈME ÉDITORIAL",c.return_value.ask.call_args.args[0])
+
+    def test_fallback_does_not_use_channel_or_brief(self):
+        with patch.object(editorial,"WorkspaceClient",side_effect=RuntimeError):
+            data=editorial.metadata({"title":"Internal brief","text":"Une histoire."},a.Settings(name="Les Nuits Lumineuses",topic="Thème secret").model_dump(),False)
+        self.assertEqual(data["title"],"Récit original")
+        self.assertEqual(data["source"],"local")
+
     def test_postiz_payload(self):
         client=object.__new__(Postiz);client.request=MagicMock(return_value=[{"postId":"p"}])
         client.publish(a.Settings(channel="id",publication="automatic").model_dump(),{"id":"video","path":"/v"},"Title","Description","date",tags=["conte"],thumbnail={"id":"image","path":"/i"})

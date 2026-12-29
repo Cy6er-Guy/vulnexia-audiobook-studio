@@ -32,7 +32,7 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaises(ValueError): a.reserve_resume(self.ident)
         result=dict(self.second,annotation_provider="workspace")
         result.pop("annotation_error_code")
-        with patch.object(a,"write_script") as script,patch("app.providers.llm.WorkspaceAI.annotate",return_value=result) as annotate,patch.object(a,"Postiz") as postiz,patch("app.providers.tts.make_audio",return_value=("audio",[])),patch("app.providers.image.make_image",return_value="image"),patch("app.providers.video.VideoProvider") as video,patch.object(a,"probe",return_value={"format":{"duration":60}}),patch.object(a,"validate",return_value={"fps":30}),patch("app.editorial.metadata",return_value={"title":"Test"}),patch("app.editorial.thumbnail"),patch("app.autopilot.shutil.disk_usage",return_value=MagicMock(free=3*1024**3)):
+        with patch.object(a,"write_script") as script,patch("app.providers.llm.WorkspaceAI.annotate",return_value=result) as annotate,patch.object(a,"Postiz") as postiz,patch("app.providers.tts.make_audio",return_value=("audio",[])),patch("app.providers.image.make_image",return_value="image"),patch("app.providers.video.VideoProvider") as video,patch.object(a,"probe",return_value={"format":{"duration":60}}),patch.object(a,"validate",return_value={"fps":30}),patch("app.editorial.metadata",return_value={"title":"Le chat et la lune","description":"Une nuit mystérieuse.","tags":["conte","nuit","récit","magie","lune"],"source":"workspace"}),patch("app.editorial.thumbnail"),patch("app.autopilot.shutil.disk_usage",return_value=MagicMock(free=3*1024**3)):
             # An old job may arrive late: it must not claim this reservation.
             a.execute(self.ident)
             self.assertEqual(a.history()[0]["state"],"queued")
@@ -42,6 +42,8 @@ class ResumeTests(unittest.TestCase):
             script.assert_not_called();postiz.assert_not_called()
             annotate.assert_called_once_with(self.second["text"])
             video.return_value.render.assert_called_once()
+            self.assertEqual(video.return_value.render.call_args.args[0]["title"],"Le chat et la lune")
+            self.assertTrue(all(a.NO_IMAGE_TEXT in entry[0]["visual_prompt"] for entry in video.return_value.render.call_args.args[1]))
         saved=a.history()[0]
         self.assertEqual(saved["state"],"validated")
         self.assertEqual(saved["annotation_report"]["validated"],2)

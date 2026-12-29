@@ -19,7 +19,8 @@ from . import db, config, queueing
 from .providers.workspace import WorkspaceClient, WorkspaceError
 from .providers.common import run, ffmpeg
 from .postiz import Postiz
-from .editorial import assert_narration, assert_publishable_metadata, narration_issues
+from .editorial import (assert_narration, assert_seo_isolated, assert_no_brief_copy,
+                        narration_issues, NO_IMAGE_TEXT, STORY_LABEL)
 
 log=logging.getLogger(__name__)
 UTC=dt.timezone.utc
@@ -240,8 +241,11 @@ def reserve_draft(ident,campaign="default"):
             raise ValueError("Les annotations Workspace doivent être intégralement validées.")
         row=c.execute("SELECT body FROM projects WHERE id=?",(r["project"],)).fetchone()
         if not row: raise ValueError("Projet introuvable.")
-        assert_narration(json.loads(row[0])["text"])
-        assert_publishable_metadata(r["seo"])
+        project=json.loads(row[0])
+        assert_narration(project["text"])
+        assert_no_brief_copy(project["text"],r["settings"].get("topic",""),minimum=8)
+        assert_no_brief_copy(project["title"],r["settings"].get("topic",""))
+        assert_seo_isolated(r["seo"],r["settings"].get("topic",""))
         if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
             raise ValueError("Un cycle ou incident est encore actif.")
         r.update(state="queued",delivery_job=token,delivery_settings=s,delivery_created=time.time(),delivery_retryable=False,error=None)
@@ -269,7 +273,9 @@ def execute_draft(ident,token):
         if draft_settings(campaign)!=s: raise ValueError("Configuration modifiée depuis la demande.")
         p=db.get(r["project"])
         assert_narration(p["text"])
-        assert_publishable_metadata(r["seo"])
+        assert_no_brief_copy(p["text"],r["settings"].get("topic",""),minimum=8)
+        assert_no_brief_copy(p["title"],r["settings"].get("topic",""))
+        assert_seo_isolated(r["seo"],r["settings"].get("topic",""))
         if p["status"]!="ready" or not p.get("rendered"): raise ValueError("Projet modifié ou rendu indisponible.")
         ann=r["annotation_report"]
         if len(p.get("scenes",[]))!=ann["total"] or any(x.get("annotation_provider")!="workspace" for x in p["scenes"]):
@@ -435,7 +441,7 @@ def write_script(s,seconds,progress=None):
 
     language={"fr":"French","en":"English","ar":"Arabic"}[s["language"]]
     for i in range(count):
-        prompt=(f"Write an original fictional audiobook in {language}, theme: {s['topic']}. "
+        prompt=(f"Write an original fictional audiobook in {language}, private editorial guidance (never quote it, its headings or labels): {s['topic']}. "
                 f"Part {i+1}/{count}, about {round(target/count)} words. Return only narration and dialogue, "
                 "no headings, Markdown, instructions, links, citations, or existing copyrighted text. "
                 "Maintain narrative continuity; finish the story in the last part. Previous ending: "+(" ".join(parts)[-500:]))
@@ -450,6 +456,7 @@ def write_script(s,seconds,progress=None):
             raise ValueError("Manuscrit incomplet")
         if reply in parts: raise ValueError("Manuscrit répétitif")
         assert_narration("\n\n".join(parts+[reply]))
+        assert_no_brief_copy(reply,s["topic"],minimum=8)
         verdict=ask("Review this fictional narration for coherence, suitability for the chosen audience, "
                     "originality and absence of harmful or private material. FAIL if it contains assistant commentary, "
                     "offers to continue the story, instructions to the reader about changing the story, Markdown, "
@@ -468,11 +475,12 @@ def probe(path):
     result=run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(path)],timeout=30)
     return json.loads(result.stdout)
 
-def vertical(source,path,start,end):
+def vertical(source,path,start,end,title=None):
     graph=("[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
            "crop=1080:1920,boxblur=20:2[b];[fg]scale=1080:-2[f];[b][f]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]")
     ffmpeg("-ss",str(start),"-i",source,"-t",str(end-start),"-filter_complex_threads","2",
-           "-filter_complex",graph,"-map","[v]","-map","0:a:0","-map_chapters","-1","-c:v","libx264",
+           "-filter_complex",graph,"-map","[v]","-map","0:a:0","-map_chapters","-1","-map_metadata","-1",
+           *(["-metadata","title="+title] if title else []),"-c:v","libx264",
            "-preset","veryfast","-threads",str(config.THREADS),"-r","30","-c:a","aac","-b:a","192k","-movflags","+faststart",path)
 
 def validate(path,target,short):
@@ -583,6 +591,7 @@ def execute(ident,resume_token=None):
         if shutil.disk_usage(config.DATA).free<2*1024**3: raise ValueError("Espace disque insuffisant (2 Gio minimum)")
         if r["kind"]=="derived":
             p=db.get(r["parent"]); assert_narration(p["text"])
+            assert_no_brief_copy(p["text"],s["topic"],minimum=8)
             folder=db.root(p["id"])/"output"; source=folder/"video.mp4"
             meta=json.loads((folder/"metadata.json").read_text())
             chapters=meta["chapters"]
@@ -594,46 +603,67 @@ def execute(ident,resume_token=None):
             if resume_token:
                 p=resume_project(r,db.get(r["project"]))
                 assert_narration(p["text"])
+                assert_no_brief_copy(p["text"],s["topic"],minimum=8)
                 if p.get("job_id")!=resume_token or p["status"]!="queued": raise ValueError("Réservation du projet perdue.")
                 p=annotate_project(ident,p,s,resume_token)
             else:
                 text=write_script(s,target,lambda info:update(ident,script_progress=info))
                 assert_narration(text)
+                assert_no_brief_copy(text,s["topic"],minimum=8)
                 digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
                 if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
-                p=db.create(f"{s['name']} — {r['date'][:10]} ({r['kind']})",s["language"],text)
+                p=db.create(STORY_LABEL[s["language"]],s["language"],text)
                 update(ident,project=p["id"],digest=digest)
                 p=annotate_project(ident,p,s)
+            from .editorial import metadata
             annotated=p["scenes"]
+            # The brief is only a writing constraint. Image backend receives scene prompts
+            # derived from narration, with a no-lettering instruction and no brief injection.
+            for scene in annotated:
+                prompt=scene["visual_prompt"].removeprefix(STYLES[s["style"]]+", ").removesuffix(", "+NO_IMAGE_TEXT)
+                assert_no_brief_copy(prompt,s["topic"])
+                if not scene["visual_prompt"].endswith(", "+NO_IMAGE_TEXT):
+                    scene["visual_prompt"]+=", "+NO_IMAGE_TEXT
+            # Resolve the story-specific title before FFmpeg writes container metadata.
+            # A failed SEO request is recoverable with the 100%-annotated project.
+            seo=r.get("seo")
+            if not seo or seo.get("source")!="workspace":
+                seo=metadata(p,s,short)
+            assert_seo_isolated(seo,s["topic"])
+            update(ident,seo=seo)
+            p=db.change(p["id"],lambda x:x.update(title=seo["title"],scenes=annotated))
             update(ident,state="rendering")
             folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
             entries=[]
             for x in annotated:
-                a,cues=make_audio(x,s["language"],cache); entries.append((x,a,make_image(x,cache),cues))
+                a,cues=make_audio(x,s["language"],cache)
+                entries.append((x,a,make_image(x,cache),cues))
             source=VideoProvider().render(p,entries,folder)
             db.change(p["id"],lambda x:x.update(status="ready",progress=100,rendered=True))
             start=0; end=float(probe(source)["format"]["duration"])
         artifact=folder/("short-"+ident+".mp4") if short else source
+        if r["kind"]=="derived":
+            from .editorial import metadata
+            excerpt=" ".join(scene["text"] for scene,chapter in zip(p.get("scenes",[]),chapters)
+                             if chapter["start"]>=start and chapter["end"]<=end)
+            if not excerpt: raise ValueError("Extrait du Short introuvable.")
+            seo=metadata(dict(p,text=excerpt),s,short)
+            assert_seo_isolated(seo,s["topic"])
+            update(ident,seo=seo)
         if short:
             update(ident,state="rendering")
             if end-start>60: raise ValueError("Short trop long ; ajuster la durée du manuscrit.")
-            vertical(source,artifact,start,end)
+            vertical(source,artifact,start,end,seo["title"])
         update(ident,state="validating",project=p["id"],artifact=artifact.name)
         report=validate(artifact,target,short); update(ident,report=report)
-        from .editorial import metadata, thumbnail
-        seo_project=p
-        if r["kind"]=="derived":
-            excerpt=" ".join(scene["text"] for scene,chapter in zip(p.get("scenes",[]),chapters)
-                             if chapter["start"]>=start and chapter["end"]<=end)
-            if excerpt: seo_project=dict(p,text=excerpt)
-        seo=metadata(seo_project,s,short)
+        from .editorial import thumbnail
         thumb=folder/("thumbnail-"+ident+".jpg")
         thumbnail(artifact,thumb,seo["title"],short)
-        update(ident,seo=seo,thumbnail=thumb.name)
+        update(ident,thumbnail=thumb.name)
         current=settings(campaign)
         if (resume_token and not r.get("resume_automatic")) or s["publication"]=="local" or not current["enabled"] or current!=s:
             update(ident,state="validated"); return
-        assert_publishable_metadata(seo)
+        assert_seo_isolated(seo,s["topic"])
         client=Postiz()
         update(ident,state="uploading")
         media=client.upload(artifact)
