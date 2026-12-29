@@ -68,7 +68,7 @@ services:
     security_opt: ["no-new-privileges:true"]
   workspace:
     build:
-      context: https://github.com/Cy6er-Guy/Vulnexia-AI-Workspace.git#93872a257e9e86fcd6acce0ea6bd9baa95d85b89
+      context: ./workspace-build-context
     init: true
     ports:
       - "${WORKSPACE_BIND_IP:-127.0.0.1}:${WORKSPACE_PORT:-55662}:55662"

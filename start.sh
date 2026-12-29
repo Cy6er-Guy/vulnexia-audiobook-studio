@@ -9,6 +9,7 @@ case "${1:-up}" in
       echo "Configure STUDIO_PASSWORD in .env, then run bash start.sh up."
       exit 1
     fi
+    bash scripts/prepare_workspace.sh
     docker compose up -d --build
     docker compose ps -a
     ;;
@@ -17,6 +18,7 @@ case "${1:-up}" in
       echo "Existing .env required. For a fresh install use bash start.sh up."
       exit 1
     fi
+    bash scripts/prepare_workspace.sh
     # Explicit migration to bundled Workspace; preserve all other env settings.
     # This operation never replaces the existing Studio password.
     backup=".env.before-workspace.$(date +%Y%m%d%H%M%S)"
@@ -31,11 +33,12 @@ case "${1:-up}" in
     docker compose ps -a
     docker compose exec -T worker python scripts/check_workspace_ai.py --health-only
     ;;
+  prepare-workspace) bash scripts/prepare_workspace.sh "${2:-}" ;;
   status) docker compose ps -a ;;
   logs) docker compose logs -f workspace worker ;;
   check) docker compose exec -T worker python scripts/check_workspace_ai.py --health-only ;;
   test-ai) docker compose exec -T worker python scripts/check_workspace_ai.py --multi ;;
   workspace-password) docker compose exec -T workspace cat /app/secrets/admin_password ;;
   stop) docker compose stop ;;
-  *) echo "Usage: $0 [up|upgrade|status|logs|check|test-ai|workspace-password|stop]"; exit 1 ;;
+  *) echo "Usage: $0 [up|upgrade|prepare-workspace [source-dir]|status|logs|check|test-ai|workspace-password|stop]"; exit 1 ;;
 esac

@@ -8,3 +8,7 @@ models/
 /workspace-secrets/
 /workspace-ca.pem
 .env.before-workspace.*
+
+workspace-build-context/
+workspace-source/
+.workspace-stage.*/

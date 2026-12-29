@@ -11,7 +11,7 @@ Prérequis : Linux amd64 recommandé, Docker Engine avec Compose v2, connexion I
 git clone https://github.com/Cy6er-Guy/vulnexia-audiobook-studio.git
 cd vulnexia-audiobook-studio
 cp .env.example .env
-docker compose up -d --build
+bash start.sh up
 docker compose logs -f worker
 ```
 
@@ -233,8 +233,10 @@ avec diagnostic. La disponibilité du moteur sous-jacent n'est pas garantie.
 
 ### Workspace intégré à la stack (par défaut)
 
-Le service `workspace` est construit depuis le dépôt GitHub ci-dessus, fixé au
-commit vérifié. Il écoute sur le port interne **55662**, publié sur
+Le dépôt GitHub Workspace est privé ; Docker ne peut pas le récupérer sans
+authentification. Le service `workspace` est construit à partir d’une copie locale
+des seuls fichiers nécessaires, issue de votre checkout/ZIP Workspace compatible
+avec l’API v1 documentée ci-dessus. Il écoute sur le port interne **55662**, publié sur
 `127.0.0.1:55662` par défaut. L'installation Workspace indépendante sur 55661
 n'est ni modifiée ni arrêtée. Un nouveau stockage Workspace indépendant est créé.
 
@@ -264,6 +266,28 @@ valeurs vides) sont écrasées dans le worker ; aucune copie manuelle de fichier
 Le fichier compose.workspace.yml reste un override vide pour compatibilité
 avec les anciennes commandes. Les anciens fichiers workspace-ca.pem et
 workspace-secrets locaux ne sont plus utilisés.
+
+### Préparer les sources privées de Workspace
+
+Le lanceur cherche automatiquement `./workspace-source` puis
+`../../AI_local/Vulnexia-AI-Workspace-main` ou `../../AI_local/Vulnexia-AI-Workspace`.
+Si votre dépôt privé est ailleurs, indiquez son dossier local (pas son URL) :
+
+```bash
+bash start.sh prepare-workspace /chemin/vers/Vulnexia-AI-Workspace-main
+# Ou directement :
+WORKSPACE_SOURCE_DIR=/chemin/vers/Vulnexia-AI-Workspace-main bash start.sh up
+```
+
+Si Workspace n'est pas encore téléchargé, récupérer son ZIP depuis votre compte
+GitHub autorisé et l'extraire dans workspace-source/ ou un autre dossier local.
+Le lanceur copie exclusivement les fichiers Docker, Python et frontend requis
+dans workspace-build-context/. Ce dossier et workspace-source/ sont ignorés par
+Git et exclus du contexte de build Studio. Aucune base, clé, certificat, mot de
+passe, .env, token GitHub ou historique Git n'est copié. Le dépôt privé n'est pas
+redistribué. Les dépendances publiques de Workspace (navigateur et paquets)
+restent téléchargées au build. Les CI publiques utilisent un serveur HTTPS
+simulé pour vérifier la topologie, non le moteur Workspace privé.
 
 Installation neuve : copier .env.example, définir STUDIO_PASSWORD, puis :
 
