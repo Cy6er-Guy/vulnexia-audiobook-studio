@@ -118,3 +118,28 @@ class TestWorkspace(unittest.TestCase):
             result,_=scenes("Il pleut.")
             self.assertEqual(result[0]["annotation_error_code"],"workspace_engine_timeout")
             self.assertEqual(op.open.call_count,2)
+
+
+    def test_third_attempt_compact_core_fields(self):
+        with patch.dict(os.environ,dict(ENV,WORKSPACE_ATTEMPTS="3")),patch("urllib.request.build_opener") as build:
+            op=build.return_value
+            invalid=response({"reply":"not structured","meta":{}})
+            valid=response({"reply":"speaker=Layla\nemotion=tendu\nintensity=0.94\npace=0.85\nvisual_prompt=A forest: fog","meta":{}})
+            op.open.side_effect=[response({"id":7}),invalid,invalid,valid]
+            result,warnings=scenes("Il pleut.")
+            self.assertFalse(warnings)
+            self.assertEqual(result[0]["annotation_provider"],"workspace")
+            self.assertEqual(result[0]["annotation_attempts"],3)
+            self.assertEqual(result[0]["visual_prompt"],"A forest: fog")
+            self.assertIn("five separate lines",json.loads(op.open.call_args.args[0].data)["prompt"])
+
+    def test_third_attempt_respects_budget_and_auth_stop(self):
+        for limit,expected,status in [("2","budget",None),("100","workspace_auth",401)]:
+            with self.subTest(limit=limit),patch.dict(os.environ,dict(ENV,WORKSPACE_ATTEMPTS="3",WORKSPACE_MAX_REQUESTS=limit)),patch("urllib.request.build_opener") as build:
+                op=build.return_value
+                invalid=response({"reply":"not structured","meta":{}})
+                op.open.side_effect=([response({"id":7}),invalid,invalid] if status is None else
+                                     [response({"id":7}),HTTPError("https://workspace.example",status,"test",{},None)])
+                result,_=scenes("Il pleut.")
+                self.assertEqual(result[0]["annotation_error_code"],expected)
+                self.assertEqual(op.open.call_count,3 if status is None else 2)

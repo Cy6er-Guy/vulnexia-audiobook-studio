@@ -348,6 +348,12 @@ locales, TLS et l'authentification fonctionnent, mais la génération ou le
 format de réponse de Google peut être en cause. Workspace demande d'abord
 des champs explicites sur huit lignes (plus adaptés au Markdown du mode
 Recherche), puis un objet JSON compact lors de la deuxième tentative.
+Avec `WORKSPACE_ATTEMPTS=3` (conseillé pour les cycles autonomes), une troisième
+réponse compacte demande uniquement les cinq champs essentiels sous forme
+`clé=valeur`. Les valeurs audio facultatives utilisent les valeurs de secours
+existantes et sont signalées ; aucune scène ne change de provenance si ses
+champs essentiels sont invalides. Le budget, les intervalles minimaux, le
+circuit de sécurité et les erreurs non rejouables restent inchangés.
 Le parseur valide les cinq champs essentiels, accepte les objets JSON,
 les champs Markdown explicites (y compris les tableaux à deux colonnes) et
 les variantes de clés françaises. Une réponse incomplète ou sans valeurs
@@ -373,6 +379,52 @@ Le menu **Chaîne autonome** (`/autopilot`) permet de définir un thème de fict
 - Workspace écrit et relit le récit par blocs, puis annote toutes les scènes. Une annotation locale de secours, une validation éditoriale non concluante ou un contrôle technique échoué bloque l'envoi. La durée visée est approximative (tolérance 25 %, minimum 10 s ; Short limité à 60 s). Contrôles : décodage intégral, dimensions, cadence, codecs, durée, LUFS. Aucun contrôle IA ne garantit la conformité éditoriale, les droits ou la monétisation.
 - Les créneaux sont espacés entre l'heure choisie et minuit, heure locale. Un créneau raté de plus de 45 minutes n'est pas rattrapé ; un rendu lent ne déclenche pas de rafale. Les incidents nécessitent une vérification puis une clôture dans l'historique. Une réponse de publication non confirmée n'est jamais renvoyée automatiquement.
 - Le bouton **Lancer un test local** ne publie jamais. Les modes Postiz sont brouillon et programmation automatique, avec autorisation explicite. Le statut « scheduled » confirme uniquement la création du post dans Postiz, pas son acceptation par YouTube. Contrôler le calendrier et les retours YouTube dans Postiz.
+
+### Incident « Annotations IA incomplètes ; publication bloquée »
+
+Ce message signifie qu'au moins une scène n'a pas reçu d'annotation Workspace
+valide, ou que le fournisseur configuré est incorrect. Il intervient avant le
+rendu et l'envoi à Postiz, même en mode test local. Il ne prouve pas une panne
+de l'API Postiz. Depuis la correction du rapport d'annotations, le manuscrit,
+les scènes et leurs causes sont enregistrés dans le projet ; l'historique
+affiche le nombre de scènes validées, les requêtes et les codes d'erreur.
+Le lien **Ouvrir le projet** permet de consulter et réanalyser manuellement les
+scènes locales sans perdre le texte. Les anciennes productions qui n'avaient
+pas enregistré leurs scènes peuvent nécessiter une nouvelle analyse du projet.
+Une réanalyse manuelle ne relance pas automatiquement une publication.
+
+Pour les erreurs de format (`invalid_json`, `invalid_fields`, `incomplete`),
+configurer dans `.env` :
+
+```dotenv
+LLM_PROVIDER=workspace
+WORKSPACE_ATTEMPTS=3
+WORKSPACE_MIN_INTERVAL=5
+WORKSPACE_MAX_REQUESTS=100
+```
+
+Ne pas augmenter le budget pour contourner une limitation du fournisseur.
+Une erreur d'authentification, de transport ambigu, de moteur ou de limitation
+ne déclenche pas de nouvelle requête automatique ; vérifier d'abord la cause.
+
+```bash
+docker compose exec -T worker printenv LLM_PROVIDER WORKSPACE_ATTEMPTS
+docker compose logs --since=30m worker | grep -Ei 'workspace scene=|Autopilot .*annotation'
+bash start.sh check
+bash start.sh test-ai
+```
+
+Après mise à jour des sources et modification du fichier `.env`, arrêter
+d'abord les cycles dans l'interface et attendre les travaux en cours.
+Pour réutiliser les images existantes :
+
+```bash
+docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build --no-deps --force-recreate web worker autopilot
+```
+
+Clôturer l'incident après vérification, puis lancer un nouveau test local.
+La publication reste interdite si toutes les annotations Workspace n'ont pas
+été validées. Le troisième format ne garantit pas la disponibilité du moteur.
 
 ### Postiz intégré au même projet Compose
 

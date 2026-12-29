@@ -34,11 +34,13 @@ function render(d){
    head.append(node('strong',r.seo?.title||kinds[r.kind]||r.kind),node('span',statuses[r.state]||r.state,'pill '+(['review','failed','uncertain'].includes(r.state)?'warn':['validated','scheduled','draft'].includes(r.state)?'good':'')));
    info.append(head,node('p',new Date(r.date).toLocaleString('fr-FR')+' · '+(kinds[r.kind]||r.kind)+(r.preview?' · Test local':'')));
    if(r.error)info.append(node('p',r.error));
+   if(r.annotation_report){const a=r.annotation_report;const detail=node('details');detail.append(node('summary','Annotations Workspace : '+a.validated+'/'+a.total+' · '+a.requests+' requête(s)'));for(const x of a.reasons||[])detail.append(node('p',x.count+' × '+x.label+' ('+x.code+')'));if(a.reasons?.length)detail.open=true;info.append(detail);}
+   else if(r.state==='generating'&&r.annotation_progress?.total)info.append(node('p','Annotations : '+r.annotation_progress.done+'/'+r.annotation_progress.total+' scènes traitées.'));
    if(r.report)info.append(node('p',Math.round(r.report.duration)+' s · '+r.report.width+'×'+r.report.height+' · '+r.report.lufs+' LUFS'));
    if(r.metrics)info.append(node('p',number(r.metrics.views)+' vues · '+number(r.metrics.likes)+' likes · '+number(r.metrics.comments)+' commentaires'));
    if(r.post_id)info.append(node('p','Postiz : '+r.post_id));
    if(r.seo){const details=node('details');details.append(node('summary','Titre, description et mots-clés'),node('p',r.seo.description),node('p',(r.seo.tags||[]).join(' · ')));info.append(details);}
-   const actions=node('div',undefined,'actions');if(r.artifact)actions.append(link('Vidéo','/api/autopilot/'+r.id+'/video'));if(r.thumbnail)actions.append(link('Miniature','/api/autopilot/'+r.id+'/thumbnail'));
+   const actions=node('div',undefined,'actions');if(r.project)actions.append(link('Ouvrir le projet','/?project='+encodeURIComponent(r.project)));if(r.artifact)actions.append(link('Vidéo','/api/autopilot/'+r.id+'/video'));if(r.thumbnail)actions.append(link('Miniature','/api/autopilot/'+r.id+'/thumbnail'));
    if(['review','failed','uncertain'].includes(r.state)){const b=node('button','Clôturer après vérification');b.type='button';b.onclick=async()=>{if(!confirm('Vérifier Postiz et la vidéo avant de clôturer. Aucun renvoi automatique.'))return;try{await api('/'+r.id+'/acknowledge',{method:'POST'});await refresh();}catch(e){show(e.message);}};actions.append(b);}
    info.append(actions);row.append(info);runs.append(row);
  }

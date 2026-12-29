@@ -9,6 +9,7 @@ import shutil
 import time
 import uuid
 from zoneinfo import ZoneInfo
+from collections import Counter
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -239,8 +240,50 @@ def validate(path,target,short):
         raise ValueError("Niveau sonore hors tolérance")
     return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"decode":"ok"}
 
+def annotate_project(ident, project, settings):
+    """Persist all results before deciding whether autonomous publication is safe."""
+    from .providers.llm import scenes, google_mode, GOOGLE_ERRORS
+    pid=project["id"]
+    db.change(pid,lambda p:p.update(status="running",operation="analyze",job_id=ident,queued_at=time.time()))
+    mode=google_mode()
+    update(ident,annotation_progress={"done":0,"total":0})
+    def progress(done,total):
+        update(ident,annotation_progress={"done":done,"total":total})
+        db.change(pid,lambda p:p.update(progress=round(done/max(total,1)*95)))
+    annotated,warnings=scenes(project["text"],settings["language"],progress)
+    reasons=Counter()
+    for scene in annotated:
+        if scene.get("annotation_provider")!="workspace":
+            code=scene.get("annotation_error_code") or "provider_mismatch"
+            reasons[code]+=1
+    report={
+        "provider":mode,"total":len(annotated),
+        "validated":sum(scene.get("annotation_provider")=="workspace" for scene in annotated),
+        "requests":sum(scene.get("annotation_attempts",0) for scene in annotated),
+        "reasons":[{"code":code,"count":count,"label":
+                    GOOGLE_ERRORS.get(code,"Provider Workspace requis")} for code,count in reasons.items()],
+    }
+    blocked=not annotated or bool(reasons)
+    # The manuscript and partial annotations remain available for manual recovery.
+    # Do not mark heuristic annotations as validated or start a render on failure.
+    message=(f"Annotations IA incomplètes : {report['validated']}/{report['total']} scènes Workspace ; "
+             +"; ".join(f"{r['count']} × {r['label']} ({r['code']})" for r in report["reasons"])
+             + " ; publication bloquée") if blocked else None
+    if not blocked:
+        for scene in annotated:
+            scene["visual_style"]=settings["style"]
+            scene["visual_prompt"]=STYLES[settings["style"]]+", "+scene["visual_prompt"]
+    saved=db.change(pid,lambda p:p.update(scenes=annotated,warnings=warnings,
+        status="failed" if blocked else "running",error=message,
+        progress=100 if blocked else 95))
+    update(ident,annotation_report=report)
+    log.info("Autopilot %s annotation %s/%s provider=%s requests=%s reasons=%s",
+             ident,report["validated"],report["total"],mode,report["requests"],dict(reasons))
+    if blocked: raise ValueError(message)
+    return saved
+
+
 def execute(ident):
-    from .providers.llm import scenes
     from .providers.tts import make_audio
     from .providers.image import make_image
     from .providers.video import VideoProvider
@@ -264,12 +307,8 @@ def execute(ident):
             if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
             p=db.create(f"{s['topic'][:75]} — {r['date'][:10]} ({r['kind']})",s["language"],text)
             update(ident,project=p["id"],digest=digest)
-            annotated,warnings=scenes(text,s["language"])
-            if not annotated or any(x.get("annotation_provider")!="workspace" for x in annotated):
-                raise ValueError("Annotations IA incomplètes ; publication bloquée")
-            for x in annotated:
-                x["visual_style"]=s["style"]; x["visual_prompt"]=STYLES[s["style"]]+", "+x["visual_prompt"]
-            db.change(p["id"],lambda x:x.update(scenes=annotated,warnings=warnings,status="running",job_id=ident,queued_at=time.time()))
+            p=annotate_project(ident,p,s)
+            annotated=p["scenes"]
             update(ident,state="rendering")
             folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
             entries=[]
