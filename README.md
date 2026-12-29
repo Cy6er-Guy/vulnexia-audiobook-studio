@@ -5,6 +5,8 @@ Studio indépendant pour créer des livres audio illustrés en vidéo YouTube. G
 
 ## Démarrage
 
+La branche `main` conserve la version stable du Studio ; pour utiliser la chaîne autonome et Postiz intégrés décrits plus bas, choisir explicitement la branche `develop` (`git clone --branch develop https://github.com/Cy6er-Guy/vulnexia-audiobook-studio.git` pour une nouvelle installation de cette variante).
+
 Prérequis : Linux amd64 recommandé, Docker Engine avec Compose v2, connexion Internet au premier build et téléchargement des modèles. Aucun périphérique GPU ni CUDA.
 
 ```bash
@@ -144,7 +146,7 @@ Cet override monte app/ et scripts/ en lecture seule. Réutiliser les deux fichi
 
 ## Vidéo et synchronisation
 
-H.264, 1920×1080, 30 fps, yuv420p, AAC stéréo 48 kHz 192 kb/s, MP4 faststart. Ken Burns et fondus croisés visuels de 0,35 s au maximum entre illustrations (sans chevauchement audio, pour conserver les durées exactes). Les clips sont encodés indépendamment ; audio PCM assemblé et complété à la frontière exacte de chaque frame. Loudnorm deux passes, cible -16 LUFS par défaut (modifier LOUDNESS_LUFS=-14 si souhaité), true peak -1.5 dBTP. SRT externe, timestamps mesurés par réplique. Chapitres MP4 intégrés et texte YouTube exporté. YouTube exige notamment des chapitres suffisamment longs : fusionner les très courts chapitres si nécessaire. Mix d’ambiance non musicale facultatif ; aucune publication automatique.
+H.264, 1920×1080, 30 fps, yuv420p, AAC stéréo 48 kHz 192 kb/s, MP4 faststart. Ken Burns et fondus croisés visuels de 0,35 s au maximum entre illustrations (sans chevauchement audio, pour conserver les durées exactes). Les clips sont encodés indépendamment ; audio PCM assemblé et complété à la frontière exacte de chaque frame. Loudnorm deux passes, cible -16 LUFS par défaut (modifier LOUDNESS_LUFS=-14 si souhaité), true peak -1.5 dBTP. SRT externe, timestamps mesurés par réplique. Chapitres MP4 intégrés et texte YouTube exporté. YouTube exige notamment des chapitres suffisamment longs : fusionner les très courts chapitres si nécessaire. Mix d’ambiance non musicale facultatif. Le rendu manuel ne publie rien ; la publication via Postiz est facultative et réservée à la chaîne autonome sur develop.
 
 ## Ressources et exploitation
 
@@ -384,19 +386,330 @@ docker compose logs --tail=100 postiz postiz-temporal
 
 Ouvrir http://localhost:45678 via le tunnel. Si vous avez utilisé l'ancien installateur, les anciens volumes appartiennent à un autre projet Compose : ils ne sont ni supprimés ni migrés automatiquement. Sauvegarder ces données et arrêter l'ancien projet avant d'utiliser le même port ; la nouvelle stack possède une base séparée. Ne jamais utiliser `down -v` pour une mise à jour.
 
-Pour YouTube, configurer dans .env les identifiants OAuth Google (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`) et les URI de redirection correspondant à l'URL de Postiz, selon [la documentation officielle](https://docs.postiz.com/self-host/providers/youtube). Pour un accès distant, utiliser un reverse proxy HTTPS, ajuster `POSTIZ_PUBLIC_URL` (et `POSTIZ_PORT` si nécessaire). Créer le premier compte en local, puis passer `POSTIZ_DISABLE_REGISTRATION=true` et relancer. Le script refuse un bind public avec inscription ouverte.
+#### 1. Premier compte Postiz et accès réseau
 
-Connecter la chaîne dans Postiz et copier sa clé API dans .env du Studio :
+Modifier le fichier `.env` existant, sans écraser ses secrets générés par
+`start.sh`. Pour une première inscription via un tunnel SSH :
+
+```dotenv
+POSTIZ_PORT=45678
+POSTIZ_BIND_IP=127.0.0.1
+POSTIZ_PUBLIC_URL=http://localhost:45678
+POSTIZ_DISABLE_REGISTRATION=false
+POSTIZ_NOT_SECURED=true
+```
+
+```bash
+bash start.sh up
+# Depuis votre poste client :
+ssh -L 45678:127.0.0.1:45678 utilisateur@serveur
+```
+
+Ouvrir http://localhost:45678, créer un compte local avec une adresse e-mail
+et un mot de passe unique, puis se connecter. Fermer ensuite les inscriptions
+(`POSTIZ_DISABLE_REGISTRATION=true`). Les identifiants du Studio et de Postiz
+sont indépendants. L'inscription/connexion locale ne nécessite pas les
+identifiants Google de YouTube. Le bouton de connexion Google à Postiz est
+distinct de l'ajout d'une chaîne YouTube depuis un compte Postiz déjà ouvert.
+
+Pour accéder au port personnalisé depuis le réseau, `POSTIZ_BIND_IP=0.0.0.0`
+publie le port hôte sur toutes les interfaces IPv4. Le script de démarrage
+refuse cette configuration tant que les inscriptions ne sont pas fermées.
+**En production, préférer un reverse proxy HTTPS avec un certificat valide,
+le port 45678 restant sur loopback, ou filtré par le pare-feu OVH.**
+
+Exemple recommandé (adapter le DNS à votre domaine et configurer le proxy
+avant de modifier l'URL) :
+
+```dotenv
+POSTIZ_PORT=45678
+POSTIZ_BIND_IP=127.0.0.1
+POSTIZ_PUBLIC_URL=https://postiz.example.com
+POSTIZ_DISABLE_REGISTRATION=true
+POSTIZ_NOT_SECURED=
+```
+
+Le proxy relaie l'ensemble des routes vers `http://127.0.0.1:45678`, conserve
+l'hôte public et transmet les en-têtes `X-Forwarded-Proto`,
+`X-Forwarded-Host` et `X-Forwarded-For`. Voir la rubrique Reverse proxies / Nginx dans la
+[documentation Postiz](https://docs.postiz.com/).
+
+Pour un **test HTTP provisoire sur réseau de confiance**, une configuration
+`POSTIZ_BIND_IP=0.0.0.0`, `POSTIZ_PUBLIC_URL=http://serveur.example.com:45678`,
+`POSTIZ_DISABLE_REGISTRATION=true`, `POSTIZ_NOT_SECURED=true` est également
+possible si le pare-feu limite réellement l'accès. `POSTIZ_NOT_SECURED=true`
+autorise le fonctionnement des cookies en HTTP ; ce n'est pas une solution
+de production, et cela ne modifie pas les règles OAuth de Google. Ne pas
+transmettre de mots de passe, cookies ou jetons en HTTP sur Internet.
+Pour HTTPS, laisser cette variable vide, plutôt que la définir à `false`.
+
+Compose dérive automatiquement `MAIN_URL`, `FRONTEND_URL` et
+`NEXT_PUBLIC_BACKEND_URL` de `POSTIZ_PUBLIC_URL` (suffixe `/api` pour la
+dernière). Ne pas ajouter de slash final. `BACKEND_INTERNAL_URL` reste
+`http://localhost:3000` **dans le conteneur Postiz**. Ne pas le remplacer
+par l'adresse publique ou le port hôte.
+
+Pour appliquer une modification de la configuration Postiz sans reconstruire
+les images ni supprimer les volumes :
+
+```bash
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate postiz
+docker compose ps postiz
+```
+
+Si le déploiement emploie `compose.source.yml` après `start.sh upgrade`,
+conserver les mêmes fichiers Compose pour les recréations des services Studio.
+
+#### 2. Google Cloud : créer le projet et activer les API AVANT la connexion
+
+La configuration du directeur artistique Workspace est indépendante d'OAuth
+YouTube. Pour publier via Postiz, il faut autoriser l'accès à sa propre chaîne
+Google ; aucune API IA payante n'est obligatoire.
+
+1. Dans [Google Cloud Console](https://console.cloud.google.com/), créer ou
+   sélectionner un projet dédié.
+2. Sélectionner ce **même projet** et activer les trois API :
+   - [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com)
+     — obligatoire pour lister les chaînes et envoyer les vidéos.
+   - [YouTube Analytics API](https://console.cloud.google.com/apis/library/youtubeanalytics.googleapis.com)
+     — statistiques de performance.
+   - [YouTube Reporting API](https://console.cloud.google.com/apis/library/youtubereporting.googleapis.com)
+     — requise par la procédure de configuration Postiz.
+3. Vérifier leur état dans [API et services activés](https://console.cloud.google.com/apis/dashboard).
+   Attendre quelques minutes si l'activation vient d'être faite.
+
+**Retour de recette du 29 décembre 2026 :** sur le serveur de test, Google
+avait accepté le compte OAuth mais Postiz ne pouvait pas charger les chaînes.
+Le backend recevait un 403 de `youtube.googleapis.com/youtube/v3/channels`
+avec `mine=true`, et indiquait que YouTube Data API v3 n'était pas activée
+pour le projet OAuth. L'utilisateur a confirmé que la connexion a ensuite
+fonctionné ; le retour navigateur contenait `added=youtube` et
+`msg=Channel Added`. Activer cette API dans le projet du client OAuth est
+donc la correction prioritaire de ce cas, pas une reconstruction Docker.
+
+#### 3. Écran de consentement et utilisateurs tests
+
+Dans [Google Auth Platform – Branding](https://console.cloud.google.com/auth/branding),
+renseigner le nom de l'application, une adresse de support, les coordonnées
+du développeur et, si demandé, les domaines autorisés et les URL légitimes
+de confidentialité/conditions. Utiliser uniquement des domaines que vous
+contrôlez.
+
+Dans [Audience](https://console.cloud.google.com/auth/audience), choisir
+le type adapté au compte (externe pour Gmail personnel), garder le mode Test
+pour la recette et ajouter l'adresse Google propriétaire ou autorisée à
+gérer la chaîne dans les utilisateurs tests. Un compte Google Workspace
+d'entreprise peut aussi nécessiter une autorisation de son administrateur.
+
+Dans [Accès aux données](https://console.cloud.google.com/auth/scopes),
+déclarer les portées effectivement demandées par la version Postiz installée.
+À titre de référence, les portées recensées pour le fournisseur YouTube
+dans [Postiz #1694](https://github.com/gitroomhq/postiz-app/issues/1694) sont :
+
+```text
+https://www.googleapis.com/auth/userinfo.profile
+https://www.googleapis.com/auth/userinfo.email
+https://www.googleapis.com/auth/youtube
+https://www.googleapis.com/auth/youtube.force-ssl
+https://www.googleapis.com/auth/youtube.readonly
+https://www.googleapis.com/auth/youtube.upload
+https://www.googleapis.com/auth/youtubepartner
+https://www.googleapis.com/auth/yt-analytics.readonly
+```
+
+Vérifier celles réellement demandées par l'image utilisée et ne pas ajouter
+des droits inutiles. Les scopes du fournisseur peuvent évoluer avec le tag
+Postiz. L'utilisateur doit consentir aux droits nécessaires.
+
+En mode Test externe, les autorisations YouTube expirent généralement après
+sept jours (refresh token compris). Pour une exploitation autonome durable,
+passer à In production lorsque le projet est prêt et satisfaire les exigences
+de validation Google applicables. Cela ne garantit ni un jeton permanent ni
+le droit de publier une vidéo publique. Vérifier les quotas, restrictions et
+règles d'audit YouTube en vigueur avant la mise en production.
+
+Références : [audience et durée des autorisations Google](https://support.google.com/cloud/answer/15549945),
+[OAuth Google](https://developers.google.com/identity/protocols/oauth2/web-server),
+[quotas et audits YouTube](https://developers.google.com/youtube/data/guides/quota_and_compliance_audits).
+
+#### 4. Client OAuth YouTube
+
+Dans [Google Auth Platform – Clients](https://console.cloud.google.com/auth/clients),
+créer un client OAuth de type **Application Web**. Dans les URI de redirection
+autorisés, ajouter exactement :
+
+```text
+https://postiz.example.com/integrations/social/youtube
+```
+
+Remplacer le domaine par celui qui figure dans `POSTIZ_PUBLIC_URL`. Le
+schéma, le port éventuel, le domaine et le chemin doivent correspondre
+strictement à l'URL réellement utilisée, sans `/api` ni slash terminal.
+Google exige HTTPS pour les redirections distantes, sauf l'exception loopback
+pour un test local ; avec le tunnel de l'étape 1, l'URI devient
+`http://localhost:45678/integrations/social/youtube`.
+Ne pas mélanger URL publique et URL localhost dans un même parcours OAuth.
+
+Copier le client ID et le secret dans le `.env` local du Studio :
+
+```dotenv
+YOUTUBE_CLIENT_ID=VOTRE_CLIENT_ID.apps.googleusercontent.com
+YOUTUBE_CLIENT_SECRET=VOTRE_SECRET_OAUTH
+```
+
+```bash
+chmod 600 .env
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate postiz
+```
+
+Ne pas remplacer les autres secrets (JWT, PostgreSQL, Temporal), qui sont
+générés une fois par le lanceur. Ne jamais pousser `.env`, les secrets
+OAuth, les jetons ou les données utilisateurs sur GitHub.
+
+#### 5. Connecter la chaîne dans Postiz
+
+1. Ouvrir Postiz sur son URL configurée et se connecter avec son compte local.
+2. Dans les chaînes/intégrations, ajouter YouTube.
+3. Sélectionner le compte Google ajouté aux testeurs, puis la chaîne voulue.
+   Vérifier préalablement ses droits dans [YouTube Studio](https://studio.youtube.com/).
+4. Lire l'écran de consentement Google et autoriser les permissions nécessaires.
+5. Après la redirection, vérifier que la chaîne apparaît dans Postiz et
+   que le message d'ajout est confirmé.
+
+Pour plusieurs chaînes personnelles ou comptes de marque, répéter l'opération
+avec le compte autorisé à gérer chaque chaîne. Si une autorisation ancienne
+est incomplète, la révoquer dans
+[les connexions tierces Google](https://myaccount.google.com/connections)
+puis refaire le parcours depuis une nouvelle session. Cela peut déconnecter
+les chaînes déjà associées au même consentement ; vérifier le calendrier
+avant toute révocation.
+
+Documentation amont : [configuration de YouTube dans Postiz](https://docs.postiz.com/self-host/providers/youtube).
+
+#### 6. Relier Postiz à la chaîne autonome du Studio
+
+Dans les paramètres de Postiz (Settings / API), récupérer la clé API du
+compte Postiz. Ce n'est ni le secret OAuth Google ni une clé YouTube Data API.
 
 ```dotenv
 POSTIZ_API_URL=http://postiz:5000/api/public/v1
-POSTIZ_API_KEY=VOTRE_CLE_PRIVEE
+POSTIZ_API_KEY=VOTRE_CLE_API_POSTIZ_PRIVEE
+# Facultatif : une clé Google distincte pour les tendances publiques
+YOUTUBE_DATA_API_KEY=
 ```
+
+L'adresse interne reste identique même si le port hôte ou le domaine public
+change. Appliquer la configuration :
+
 ```bash
 bash start.sh up
 ```
 
-Ouvrir /autopilot, créer les chaînes, renseigner l'intégration YouTube pour chacune et tester en local, puis en brouillon. Une intégration Postiz ne peut être assignée à deux configurations de publication. Les histoires, préférences, créneaux et incidents sont isolés par chaîne ; une seule production est active globalement pour ménager le CPU. Les anciennes préférences sont conservées dans « Chaîne principale ».
+Contrôle non destructif, sans afficher la clé ni envoyer de publication :
+
+```bash
+docker compose exec -T web python - <<'PY'
+import os
+import urllib.request
+import urllib.error
+url = os.environ["POSTIZ_API_URL"].rstrip("/") + "/integrations"
+key = os.environ.get("POSTIZ_API_KEY", "")
+if not key:
+    raise SystemExit("POSTIZ_API_KEY manquante")
+try:
+    req = urllib.request.Request(url, headers={"Authorization": key})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        print("API Postiz : HTTP", response.status)
+except urllib.error.HTTPError as error:
+    print("API Postiz : HTTP", error.code)
+    raise SystemExit(1)
+except urllib.error.URLError:
+    raise SystemExit("API Postiz inaccessible")
+PY
+```
+
+Ouvrir `/autopilot`, créer les configurations de chaîne, renseigner
+l'intégration YouTube appropriée pour chacune, puis tester d'abord en local,
+ensuite en brouillon. Une intégration Postiz ne peut être assignée à deux
+configurations de publication. Les histoires, préférences, créneaux et
+incidents sont isolés par chaîne ; une seule production est active globalement
+pour ménager le CPU. Les anciennes préférences sont conservées dans
+« Chaîne principale ».
+
+Avant d'activer la publication automatique, vérifier un premier envoi de test
+en visibilité privée dans YouTube, ses métadonnées et le calendrier Postiz.
+Une connexion réussie à YouTube n'est pas une preuve de publication effective.
+
+#### 7. Diagnostic Postiz / YouTube
+
+Depuis le répertoire du projet, contrôler les URL et la présence des
+identifiants sans les divulguer :
+
+```bash
+docker compose ps -a
+docker compose exec -T postiz printenv \
+  MAIN_URL FRONTEND_URL NEXT_PUBLIC_BACKEND_URL BACKEND_INTERNAL_URL NOT_SECURED
+
+docker compose exec -T postiz sh -c '
+for v in YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET; do
+    if [ -n "$(printenv "$v")" ]; then
+        echo "$v : OK"
+    else
+        echo "$v : MANQUANT"
+    fi
+done
+'
+```
+
+En cas d'échec, suivre les logs pendant une nouvelle tentative :
+
+```bash
+docker compose logs -f --since=2m postiz
+# Ctrl+C arrête uniquement le suivi des logs, pas le conteneur.
+docker compose logs --since=10m postiz 2>&1 |
+  grep -Ei 'error|youtube|oauth|scope|invalid|403|401|409|500|504'
+```
+
+Masquer les secrets, jetons, cookies, codes OAuth et données personnelles
+avant de transmettre des logs. Ne pas publier la sortie complète de
+`docker compose config` ou de `printenv`.
+
+| Symptôme | Action |
+|---|---|
+| Compte local créé mais connexion impossible | Vérifier les URL, les cookies, le parcours sur le même domaine et le proxy ; pour un test HTTP privé seulement, `POSTIZ_NOT_SECURED=true`. |
+| Google 400 `Missing required parameter: client_id` | Renseigner les deux variables OAuth et recréer Postiz ; le login Google de Postiz est une fonctionnalité distincte. |
+| Google 403 `access_denied` (application en test) | Ajouter le compte à l'audience des testeurs du bon projet et vérifier les politiques du compte. |
+| `redirect_uri_mismatch` | Comparer exactement l'URI OAuth et l'URL Postiz ; HTTPS hors loopback. |
+| « Impossible d'ajouter le fournisseur » / chargement des chaînes impossible | Chercher la cause dans les logs ; vérifier en premier YouTube Data API v3 dans le projet OAuth. |
+| `Failed to fetch YouTube channels` + API désactivée / HTTP 403 | Activer YouTube Data API v3, attendre la propagation et reconnecter ; aucun rebuild requis. |
+| `NotEnoughScopes` | Vérifier les portées effectivement demandées et accordées, renouveler le consentement si nécessaire. |
+| `invalid_client` | Contrôler le couple client ID/secret du même client ; s'il est révoqué, créer un secret valide et recréer Postiz. |
+| `Invalid state` / `invalid_grant` | Démarrer un nouveau parcours OAuth, contrôler session, cookies, URL et proxy ; ne pas réutiliser un code OAuth. |
+| HTTP 409 / 500 / 504 | Lire le backend et les logs proxy à l'heure précise de la tentative ; ne pas supposer que Google est en faute. |
+| `POST /api/copilot/chat` en timeout | Incident du Copilot Postiz, distinct du chargement des chaînes ; confirmer la présence de la chaîne. Le Studio utilise Workspace pour sa propre IA. |
+| Expiration des autorisations après sept jours | Vérifier si le projet Google est encore en mode Test et renouveler le consentement ou préparer le passage en production. |
+
+Le journal de recette contenait également un timeout Copilot survenu après
+l'ajout de YouTube. Ce timeout ne démontre pas à lui seul un échec OAuth ni
+une panne de publication. Ne pas activer un moteur IA payant simplement pour
+cette erreur.
+
+En cas d'échec de build APT ou de persistance Valkey (`MISCONF`, `No space left
+on device`), contrôler le disque avant de diagnostiquer les API :
+
+```bash
+df -h /
+df -i /
+docker system df
+docker compose exec -T valkey valkey-cli INFO persistence
+```
+
+Si le disque est plein, libérer de l'espace sans supprimer les volumes
+des projets. Vérifier notamment `aof_last_write_status:ok` après récupération.
+Ne jamais utiliser `docker compose down -v` ni supprimer manuellement
+les répertoires Docker/containerd pour dépanner une connexion OAuth.
 
 ### Miniatures, SEO et stratégie
 
