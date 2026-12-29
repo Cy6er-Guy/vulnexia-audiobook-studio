@@ -29,7 +29,7 @@ class DraftDelivery(unittest.TestCase):
         (folder/"video.mp4").write_bytes(b"mp4")
         (folder/"thumb.jpg").write_bytes(b"jpg")
         a.update(self.ident,state="validated",project=p["id"],artifact="video.mp4",thumbnail="thumb.jpg",
-                 report={"fps":30},seo={"title":"Test","description":"Une histoire","tags":["conte"]},
+                 report={"fps":30},seo={"title":"Test","description":"Une histoire","tags":["conte","nuit","récit","magie","château"],"source":"workspace"},
                  annotation_report={"total":1,"validated":1,"reasons":[]})
         validate=patch.object(a,"validate",return_value={"fps":30});self.validate=validate.start();self.addCleanup(validate.stop)
     def row(self): return a.history()[0]
@@ -62,6 +62,13 @@ class DraftDelivery(unittest.TestCase):
 
     def test_fallback_seo_cannot_be_promoted(self):
         a.update(self.ident,seo=dict(self.row()["seo"],source="local"))
+        with self.assertRaisesRegex(ValueError,"SEO Workspace"):
+            a.reserve_draft(self.ident)
+        self.client.return_value.upload.assert_not_called()
+
+    def test_legacy_seo_without_provenance_cannot_be_promoted(self):
+        seo=dict(self.row()["seo"]);del seo["source"]
+        a.update(self.ident,seo=seo)
         with self.assertRaisesRegex(ValueError,"SEO Workspace"):
             a.reserve_draft(self.ident)
         self.client.return_value.upload.assert_not_called()

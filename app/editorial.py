@@ -13,10 +13,14 @@ META_LINE = re.compile(
     r"|(?:souhaitez-vous|voulez-vous) (?:que je|orienter|continuer|une suite)"
     r"|if you (?:would like|want|wish|share)(?:[^\n]{0,100})"
     r"|(?:let me know|would you like me|here is (?:the|your) (?:story|narration|next part))"
+    r"|(?:sharing|providing|telling me|specifying|sending me|giving me)\b[^\n]{0,350}\b(?:would|will|could)\s+(?:let|allow|help|enable)\s+me\b"
+    r"|(?:je peux|je pourrais|i can|i could|i would be happy to)\b[^\n]{0,100}\b(?:continuer|rédiger|écrire|adapter|continue|write|generate|draft|adapt|revise)\b"
+    r"|(?:n['’]hésitez pas à|dites-moi si|feel free to|tell me if)\b"
     r"|(?:إذا (?:كنت ترغب|أردت|رغبت|كنت تريد)|هل تريد مني|أخبرني إذا)"
     r")"
 )
 MARKUP_LINE = re.compile(r"(?m)^\s*(?:#{1,6}\s|[-*+]\s+|\d+[.)]\s+|[`~]{3}|\[Highlight (?:start|end)\])")
+INLINE_MARKUP = re.compile(r"\*\*[^\n]+?\*\*|__[^\n]+?__|[`][^`\n]+[`]")
 LINK = re.compile(r"https?://|\[[^\]\n]+\]\([^\n)]+\)",re.I)
 
 def narration_issues(text):
@@ -24,7 +28,7 @@ def narration_issues(text):
     if not isinstance(text,str) or not text.strip(): return ["empty"]
     normalized=text.replace(r"\*", "*").replace(r"\[","[")
     if META_LINE.search(normalized): issues.append("assistant_commentary")
-    if MARKUP_LINE.search(normalized) or LINK.search(normalized): issues.append("markup_or_links")
+    if MARKUP_LINE.search(normalized) or INLINE_MARKUP.search(normalized) or LINK.search(normalized): issues.append("markup_or_links")
     paragraphs=[" ".join(x.casefold().split()) for x in re.split(r"\n\s*\n",text)]
     substantial=[x for x in paragraphs if len(x.split())>=8]
     if len(set(substantial))!=len(substantial): issues.append("repeated_paragraph")
@@ -49,7 +53,8 @@ def _metadata_fields(reply):
     fields={}
     for line in value.splitlines():
         if not line.strip(): continue
-        line=line.strip().replace("**","").replace(r"\_","_")
+        # Strip only harmless Markdown wrapping the label, not the value.
+        line=re.sub(r"^\*\*(title|description|tags)(?::\*\*|\*\*:)",r"\1:",line.strip(),flags=re.I)
         m=re.fullmatch(r"(title|description|tags):\s*(.+)",line,re.I)
         if not m or m[1].lower() in fields: raise ValueError("Invalid metadata fields")
         fields[m[1].lower()]=m[2].strip()
@@ -59,13 +64,13 @@ def _metadata_fields(reply):
     return fields
 
 def assert_publishable_metadata(seo):
-    if not isinstance(seo,dict) or seo.get("source")=="local":
+    if not isinstance(seo,dict) or seo.get("source")!="workspace":
         raise ValueError("SEO Workspace non validé ; publication bloquée.")
     title,desc,tags=(seo.get(k) for k in ("title","description","tags"))
     if (not isinstance(title,str) or not 3<=len(title)<=100 or "\n" in title or "\r" in title
         or narration_issues(title) or re.search(r"^\s*#+|\*\*|^\s*(?:title|titre):",title,re.I)
         or not isinstance(desc,str) or not 3<=len(desc)<=5000 or narration_issues(desc)
-        or not isinstance(tags,list) or not 1<=len(tags)<=12
+        or not isinstance(tags,list) or not 5<=len(tags)<=12
         or any(not isinstance(t,str) or not 2<=len(t.strip())<=40 or narration_issues(t) for t in tags)):
         raise ValueError("SEO non publiable : titre, description ou mots-clés invalides.")
 

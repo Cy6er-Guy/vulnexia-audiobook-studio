@@ -58,11 +58,24 @@ class FactoryTests(unittest.TestCase):
             self.assertIn("assistant_commentary",editorial.narration_issues(text))
 
     def test_legacy_broken_seo_and_duplicate_paragraph(self):
-        broken={"title":"# THÈME ÉDITORIAL : LES NUITS LUMINEUSES\n\n## Concept","description":"Une histoire.","tags":["conte"]}
+        broken={"title":"# THÈME ÉDITORIAL : LES NUITS LUMINEUSES\n\n## Concept","description":"Une histoire.","tags":["conte","nuit","récit","magie","château"],"source":"workspace"}
         with self.assertRaises(ValueError): editorial.assert_publishable_metadata(broken)
         paragraph="Clara ferme le carnet et regarde la lampe par la fenêtre."
         self.assertIn("repeated_paragraph",editorial.narration_issues(paragraph+"\n\n"+paragraph))
 
+    def test_observed_sharing_followup_is_rejected(self):
+        text="Sharing **who commissioned the portrait** or **what clue lies inside the mirror** would let me write a follow-up scene that matches your mystery."
+        self.assertIn("assistant_commentary",editorial.narration_issues(text))
+        self.assertIn("markup_or_links",editorial.narration_issues(text))
+        self.assertIn("assistant_commentary",editorial.narration_issues(text.replace("**","")))
+        self.assertIn("markup_or_links",editorial.narration_issues("Clara ouvre **le carnet**."))
+        seo={"title":"Le portrait","description":"Une histoire.\n\n"+text,
+             "tags":["conte","nuit","récit","magie","château"],"source":"workspace"}
+        with self.assertRaises(ValueError): editorial.assert_publishable_metadata(seo)
+        self.assertEqual(editorial.narration_issues("Sharing the bread, Clara smiled."),[])
+        del seo["source"]
+        with self.assertRaisesRegex(ValueError,"SEO Workspace"): editorial.assert_publishable_metadata(seo)
+        
     def test_seo_trailing_reply_is_not_accepted(self):
         reply="title: Le carnet\ndescription: Une histoire.\ntags: conte, nuit, carnet, magie, sommeil\nIf you want, I can continue."
         with patch.object(editorial,"WorkspaceClient") as c:

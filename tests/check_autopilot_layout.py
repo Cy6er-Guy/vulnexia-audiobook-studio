@@ -35,7 +35,7 @@ with sync_playwright() as p:
     settings=Settings(topic="Test original",publication="draft",visibility="private",channel="yt",approved=True).model_dump()
     run={"id":"abc","state":"validated","date":"2026-12-29T12:00:00+00:00","preview":True,"kind":"long",
          "project":"project","artifact":"video.mp4","thumbnail":"thumb.jpg","report":{"duration":61,"width":1920,"height":1080,"lufs":-16},
-         "annotation_report":{"total":5,"validated":5,"requests":5,"reasons":[]},"seo":{"title":"Test","description":"Une histoire","tags":["conte"]}}
+         "annotation_report":{"total":5,"validated":5,"requests":5,"reasons":[]},"seo":{"title":"Test","description":"Une histoire","tags":["conte","nuit","récit","magie","château"],"source":"workspace"}}
     sends=[]
     def draft_route(r):
         u=r.request.url
