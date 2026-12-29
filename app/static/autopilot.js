@@ -4,7 +4,7 @@ const statuses={queued:'En file',generating:'Scénario',rendering:'Rendu',valida
 const kinds={long:'Vidéo classique',short:'Short',derived:'Short extrait'};
 const number=n=>n===null||n===undefined?'—':Number(n).toLocaleString('fr-FR');
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
-function show(message){notice.hidden=false;notice.textContent=message;}
+function show(message,focus=false){notice.hidden=false;notice.textContent=message;if(focus)notice.scrollIntoView({block:'center',behavior:'smooth'});}
 async function api(path='', options={}, useCampaign=true){
  const url='/api/autopilot'+path+(useCampaign?(path.includes('?')?'&':'?')+'campaign='+encodeURIComponent(selected):'');
  const r=await fetch(url,options);const x=await r.json();if(!r.ok)throw Error(typeof x.detail==='string'?x.detail:'Requête invalide');return x;
@@ -32,7 +32,7 @@ function render(d){
    if(r.thumbnail){const img=node('img');img.src='/api/autopilot/'+r.id+'/thumbnail';img.alt='Miniature générée';img.loading='lazy';row.append(img);}
    const info=node('div'), head=node('div',undefined,'run-head');
    head.append(node('strong',r.seo?.title||kinds[r.kind]||r.kind),node('span',statuses[r.state]||r.state,'pill '+(['review','failed','uncertain'].includes(r.state)?'warn':['validated','scheduled','draft'].includes(r.state)?'good':'')));
-   info.append(head,node('p',new Date(r.date).toLocaleString('fr-FR')+' · '+(kinds[r.kind]||r.kind)+(r.preview?' · Test local':'')));
+   info.append(head,node('p',new Date(r.date).toLocaleString('fr-FR')+' · '+(kinds[r.kind]||r.kind)+(r.preview?' · Test local':'')+(r.delivery_job?' · Transfert manuel':'')));
    if(r.error)info.append(node('p',r.error));
    if(r.script_progress){const p=r.script_progress;const stage={writing:'Rédaction',review:'Validation éditoriale',complete:'Manuscrit terminé'}[p.stage]||p.stage;info.append(node('p',stage+' : '+p.part+'/'+p.total+(p.attempt?' · tentative '+p.attempt:'')+(p.code?' · '+p.code:'')));}
    if(r.annotation_report){const a=r.annotation_report;const detail=node('details');detail.append(node('summary','Annotations Workspace : '+a.validated+'/'+a.total+' · '+a.requests+' requête(s)'));for(const x of a.reasons||[])detail.append(node('p',x.count+' × '+x.label+' ('+x.code+')'));if(a.reasons?.length)detail.open=true;info.append(detail);}
@@ -42,7 +42,11 @@ function render(d){
    if(r.post_id)info.append(node('p','Postiz : '+r.post_id));
    if(r.seo){const details=node('details');details.append(node('summary','Titre, description et mots-clés'),node('p',r.seo.description),node('p',(r.seo.tags||[]).join(' · ')));info.append(details);}
    const actions=node('div',undefined,'actions');if(r.project)actions.append(link('Ouvrir le projet','/?project='+encodeURIComponent(r.project)));if(r.artifact)actions.append(link('Vidéo','/api/autopilot/'+r.id+'/video'));if(r.thumbnail)actions.append(link('Miniature','/api/autopilot/'+r.id+'/thumbnail'));
-   if(['review','failed','uncertain'].includes(r.state)){const b=node('button','Clôturer après vérification');b.type='button';b.onclick=async()=>{if(!confirm('Vérifier Postiz et la vidéo avant de clôturer. Aucun renvoi automatique.'))return;try{await api('/'+r.id+'/acknowledge',{method:'POST'});await refresh();}catch(e){show(e.message);}};actions.append(b);}
+   if(((r.state==='validated'&&!r.delivery_job)||(r.state==='review'&&r.delivery_retryable))&&r.report&&r.seo&&r.artifact&&r.thumbnail&&!r.post_id&&r.annotation_report?.total>0&&r.annotation_report.validated===r.annotation_report.total){
+     const b=node('button',r.delivery_retryable?'Réessayer le brouillon':'Envoyer en brouillon Postiz');b.type='button';
+     b.onclick=async()=>{if(dirty){show('Enregistrez d’abord les modifications.',true);return;}if(d.settings.enabled||d.settings.publication!=='draft'||d.settings.visibility!=='private'||!d.settings.channel||!d.settings.approved||!d.postiz_configured){show('Mettez la chaîne en pause, choisissez Brouillons Postiz et Privée, sélectionnez la chaîne YouTube, autorisez les envois et enregistrez.',true);return;}if(!confirm('Créer un brouillon privé dans Postiz à partir de cette vidéo vérifiée ? Aucune publication YouTube automatique.'))return;b.disabled=true;try{await api('/'+r.id+'/draft',{method:'POST'});show('Transfert du brouillon réservé.',true);await refresh();}catch(e){show(e.message,true);b.disabled=false;}};actions.append(b);
+   }
+   if(['review','failed','uncertain'].includes(r.state)){const b=node('button','Clôturer après vérification');b.type='button';b.onclick=async()=>{if(!confirm('Vérifier Postiz et la vidéo avant de clôturer. Aucun renvoi automatique.'))return;try{await api('/'+r.id+'/acknowledge',{method:'POST'});await refresh();}catch(e){show(e.message,true);}};actions.append(b);}
    info.append(actions);row.append(info);runs.append(row);
  }
  if(!d.runs.length)runs.append(node('p','Aucun cycle pour cette chaîne. Enregistrez ses préférences puis lancez un test local.','muted'));
@@ -53,7 +57,7 @@ form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const s={};f
  try{await api('',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(s)});dirty=false;show('Configuration enregistrée.');await refresh(true);}catch(e){show(e.message);}finally{busy=false;}};
 selector.onchange=()=>{if(dirty&&!confirm('Abandonner les modifications non enregistrées ?')){selector.value=selected;return;}selected=selector.value;dirty=false;refresh(true);};
 $('#new').onclick=async()=>{if(dirty&&!confirm('Abandonner les modifications non enregistrées ?'))return;const name=prompt('Nom de la nouvelle chaîne');if(!name?.trim())return;try{const c=await api('/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim()})},false);selected=c.id;dirty=false;await refresh(true);}catch(e){show(e.message);}};
-$('#preview').onclick=async()=>{if(dirty){show('Enregistrez d’abord les modifications.');return;}try{await api('/preview',{method:'POST'});show('Test local réservé : aucune publication.');await refresh();}catch(e){show(e.message);}};
+$('#preview').onclick=async()=>{if(dirty){show('Enregistrez d’abord les modifications.',true);return;}try{await api('/preview',{method:'POST'});show('Test local réservé : aucune publication.',true);await refresh();}catch(e){show(e.message,true);}};
 $('#load').onclick=async()=>{try{const items=await api('/channels');const list=$('#channels');list.replaceChildren();for(const x of items){const o=node('option');o.value=x.id;o.label=x.name;list.append(o);}show(items.length+' chaîne(s) trouvée(s). Sélectionnez un identifiant.');}catch(e){show(e.message);}};
 $('#trends').onclick=async()=>{const list=$('#trendlist');list.textContent='Chargement…';try{const d=await api('/trends?region='+encodeURIComponent($('#region').value));list.replaceChildren();if(!d.configured){list.textContent='Configurer YOUTUBE_DATA_API_KEY dans .env pour consulter les tendances.';return;}for(const x of d.items){const n=node('div',undefined,'trend');n.append(node('strong',x.title),node('small',x.channel+' · '+number(x.views)+' vues'));list.append(n);}if(!d.items.length)list.textContent='Aucun résultat disponible.';}catch(e){list.textContent=e.message;}};
 refresh(true);setInterval(()=>{if(!busy)refresh();},5000);

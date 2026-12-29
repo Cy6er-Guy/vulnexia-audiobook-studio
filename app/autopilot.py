@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import time
+import tempfile
 import uuid
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 from collections import Counter
 from pathlib import Path
@@ -148,19 +150,121 @@ def reserve(s,slot,when,preview=False,campaign="default"):
         log.warning("Autopilot enqueue non confirmé: %s",ident)
     return r
 
+def draft_settings(campaign):
+    s=settings(campaign)
+    if s["enabled"] or s["publication"]!="draft" or s["visibility"]!="private" or not s["approved"] or not s["channel"].strip():
+        raise ValueError("Mettre la chaîne en pause, choisir Brouillons Postiz et Privée, sélectionner la chaîne YouTube et autoriser les envois.")
+    return s
+
+def reserve_draft(ident,campaign="default"):
+    """Reserve a single explicit private draft from a validated local run."""
+    s=draft_settings(campaign)
+    Postiz()  # Validate configuration before reserving; no network call.
+    token=uuid.uuid4().hex
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        rows=[json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs")]
+        r=next((x for x in rows if x["id"]==ident and x.get("campaign","default")==campaign),None)
+        if (not r or not (r["state"]=="validated" and not r.get("delivery_job") or r["state"]=="review" and r.get("delivery_retryable"))
+            or r.get("post_id")
+            or not r.get("report") or not r.get("seo") or not r.get("artifact") or not r.get("thumbnail")
+            or not r.get("project")):
+            raise ValueError("Aucune vidéo validée éligible, ou transfert déjà demandé.")
+        ann=r.get("annotation_report") or {}
+        if not ann.get("total") or ann["total"]!=ann.get("validated") or ann.get("reasons"):
+            raise ValueError("Les annotations Workspace doivent être intégralement validées.")
+        if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
+            raise ValueError("Un cycle ou incident est encore actif.")
+        r.update(state="queued",delivery_job=token,delivery_settings=s,delivery_created=time.time(),delivery_retryable=False,error=None)
+        c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
+    try:
+        queueing.queue().enqueue("app.autopilot.execute_draft",ident,token,job_id=token,
+                                 job_timeout=config.JOB_TIMEOUT,result_ttl=86400,failure_ttl=604800)
+    except Exception:
+        log.warning("Autopilot draft enqueue non confirmé: %s",ident)
+    return r
+
+def execute_draft(ident,token):
+    """No script generation or scheduling; never retry an uncertain create-post."""
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()
+        if not row: return
+        r=json.loads(row[0])
+        if r["state"]!="queued" or r.get("delivery_job")!=token: return
+        r["state"]="validating"
+        c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
+    campaign=r.get("campaign","default")
+    s=r["delivery_settings"]
+    try:
+        if draft_settings(campaign)!=s: raise ValueError("Configuration modifiée depuis la demande.")
+        p=db.get(r["project"])
+        if p["status"]!="ready" or not p.get("rendered"): raise ValueError("Projet modifié ou rendu indisponible.")
+        ann=r["annotation_report"]
+        if len(p.get("scenes",[]))!=ann["total"] or any(x.get("annotation_provider")!="workspace" for x in p["scenes"]):
+            raise ValueError("Annotations Workspace modifiées.")
+        folder=db.root(p["id"])/"output"
+        artifact=folder/r["artifact"]; thumb=folder/r["thumbnail"]
+        if artifact.parent!=folder or thumb.parent!=folder or not artifact.is_file() or not thumb.is_file():
+            raise ValueError("Fichiers indisponibles.")
+        client=Postiz()
+        if not any(x.get("id")==s["channel"] and x.get("identifier")=="youtube" and not x.get("disabled") for x in client.integrations()):
+            raise ValueError("Chaîne YouTube Postiz non disponible.")
+        # Validate and upload immutable copies, not a file that a later render could replace.
+        with tempfile.TemporaryDirectory(dir=folder,prefix=".draft-") as tmp:
+            video=Path(tmp)/"video.mp4"; cover=Path(tmp)/"thumbnail.jpg"
+            if shutil.disk_usage(folder).free<artifact.stat().st_size+thumb.stat().st_size+64*1024**2:
+                raise ValueError("Espace disque insuffisant pour le transfert.")
+            shutil.copy2(artifact,video); shutil.copy2(thumb,cover)
+            short=r["kind"]!="long"
+            target=r["settings"]["short_seconds"] if short else r["settings"]["long_seconds"]
+            validate(video,target,short)
+            if draft_settings(campaign)!=s: raise ValueError("Configuration modifiée avant le transfert.")
+            update(ident,state="uploading")
+            media=client.upload(video)
+            cover_media=client.upload(cover) if not short else None
+            if draft_settings(campaign)!=s: raise ValueError("Configuration modifiée avant la création du brouillon.")
+            update(ident,state="publishing")
+            date=dt.datetime.now(UTC)+dt.timedelta(minutes=5)
+            seo=r["seo"]
+            post_id=client.publish(s,media,seo["title"],seo["description"],date.isoformat(),tags=seo["tags"],thumbnail=cover_media)
+            if not post_id: raise ValueError("Brouillon non confirmé.")
+            update(ident,state="draft",post_id=post_id,publication_date=date.isoformat(),delivery_retryable=False,error=None)
+    except Exception as exc:
+        # Read the authoritative row, including old manually selected productions.
+        with db.connection() as c:
+            latest=json.loads(c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()[0])
+        update(ident,state="uncertain" if latest["state"]=="publishing" else "review",
+               delivery_retryable=latest["state"]!="publishing",
+               error="Brouillon Postiz ("+latest["state"]+") : "+(f"HTTP {exc.code}" if isinstance(exc,HTTPError) else str(exc)[:220] if isinstance(exc,ValueError) else type(exc).__name__))
+
+
 def reconcile():
     from rq.job import Job
     from rq.exceptions import NoSuchJobError
-    for r in history():
-        if r["state"] not in ACTIVE: continue
+    with db.connection() as c:
+        tables(c)
+        rows=[json.loads(row[0]) for row in c.execute("SELECT body FROM auto_runs WHERE json_extract(body,'$.state') IN ('queued','generating','rendering','validating','uploading','publishing')")]
+    for r in rows:
         try:
-            status=Job.fetch(r["id"],connection=queueing.queue().connection).get_status(refresh=True)
+            status=Job.fetch(r.get("delivery_job") or r["id"],connection=queueing.queue().connection).get_status(refresh=True)
             status=getattr(status,"value",status)
         except NoSuchJobError:
-            if time.time()-r["created"]<60: continue
+            if time.time()-r.get("delivery_created",r["created"])<60: continue
             status="missing"
         if status in {"failed","finished","stopped","canceled","missing"}:
-            update(r["id"],state="uncertain" if r["state"]=="publishing" else "failed",error="Job interrompu : "+status)
+            with db.connection() as c:
+                c.execute("BEGIN IMMEDIATE")
+                row=c.execute("SELECT body FROM auto_runs WHERE id=?",(r["id"],)).fetchone()
+                if not row: continue
+                latest=json.loads(row[0])
+                if latest["state"] not in ACTIVE or latest.get("delivery_job")!=r.get("delivery_job"): continue
+                uncertain=latest["state"]=="publishing"
+                manual=bool(latest.get("delivery_job"))
+                latest.update(state="uncertain" if uncertain else "review" if manual else "failed",
+                              error="Job interrompu : "+status)
+                if manual: latest["delivery_retryable"]=not uncertain
+                c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(latest),r["id"]))
 
 def tick(now=None):
     reconcile()

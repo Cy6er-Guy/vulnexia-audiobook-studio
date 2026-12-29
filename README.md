@@ -869,3 +869,24 @@ docker compose exec -T worker python -u scripts/repair_autopilot_video.py IDENTI
 ````
 
 Ne pas clôturer l'incident avant cette réparation. Le script ne relance ni le manuscrit ni les annotations. Il contrôle de nouveau la résolution, les codecs, la cadence, la durée, le décodage et le niveau sonore; puis crée les métadonnées et la miniature, conserve une copie originale et valide le test **local**. Il ne contacte jamais Postiz et refuse les productions publiques, les incidents non éligibles et les cycles actifs. Si un autre contrôle échoue, l'incident reste ouvert et la vidéo source est préservée.
+
+
+### Dernière recette : transférer un test local validé vers Postiz
+
+Cette procédure réutilise la vidéo existante, sans relancer l'IA, Piper ni le rendu. Elle ne programme aucune publication YouTube.
+
+1. Mettre les cycles récurrents en pause et attendre la fin des jobs.
+2. Sur `/autopilot`, sélectionner la chaîne concernée, choisir **Brouillons Postiz**, la visibilité **Privée**, charger puis sélectionner l'intégration YouTube et cocher **Autoriser les envois à Postiz**. Enregistrer.
+3. Vérifier la vidéo, la miniature, les métadonnées et le rapport de validation dans l'historique de production. Cliquer sur **Envoyer en brouillon Postiz** et confirmer.
+4. Suivre `docker compose logs -f --tail=100 worker autopilot`. Le serveur recontrôle les annotations, le fichier et la configuration avant le transfert. Le résultat attendu est **Brouillon**, avec un identifiant Postiz.
+5. Ouvrir Postiz via le lien de l'interface et vérifier le brouillon, son canal, sa miniature, son titre, sa description et la visibilité privée. Ne publier qu'après cette vérification.
+
+Une erreur avant la création du post peut être retentée explicitement via **Réessayer le brouillon**. Si la création du post a été engagée et que le résultat est incertain, aucun nouvel envoi n'est autorisé depuis ce cycle : vérifier d'abord directement dans Postiz (risque de doublon). Le test local reste distinct d'une publication automatique récurrente. Après validation du brouillon réel, effectuer un nouveau cycle en visibilité privée avant toute activation publique.
+
+Pour mettre à jour uniquement les sources avec les images existantes (si elles correspondent à cette version de la stack), conserver le fichier `.env` et les volumes :
+
+```bash
+docker compose -f docker-compose.yml -f compose.source.yml up -d --no-build --no-deps --force-recreate web worker autopilot
+```
+
+Ne pas utiliser `down -v` : les projets, comptes et secrets de la stack doivent être conservés.

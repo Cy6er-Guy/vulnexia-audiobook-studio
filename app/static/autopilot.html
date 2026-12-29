@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chaînes autonomes · VULNEXIA</title><link rel="stylesheet" href="/static/autopilot.css?v=2"><script src="/static/autopilot.js?v=4" defer></script></head>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chaînes autonomes · VULNEXIA</title><link rel="stylesheet" href="/static/autopilot.css?v=2"><script src="/static/autopilot.js?v=5" defer></script></head>
 <body>
 <aside class="sidebar">
   <a class="brand" href="/">◆ <span>VULNEXIA<small>AUDIOBOOK STUDIO</small></span></a>
@@ -39,7 +39,7 @@
 <div class="fields spacing"><label id="long-field">Durée classique (secondes)<input name="long_seconds" type="number" min="60" max="1800" required></label><label id="short-field">Durée Short (secondes)<input name="short_seconds" type="number" min="15" max="60" required></label><label>Publications par jour<input name="frequency" type="number" min="1" max="12" required></label><label>Heure de première publication<input name="start_hour" type="number" min="0" max="23" required></label><label>Fuseau horaire<input name="timezone" required></label><div><span class="field-label">Volume théorique</span><div class="estimate"><strong id="estimate">—</strong> publications / semaine</div></div></div>
 <label class="toggle"><input name="adaptive" type="checkbox"><div><strong>Adaptation automatique</strong><small>En mode « Les deux », privilégie le format observé le plus performant après suffisamment de données. Ne modifie jamais la fréquence ni la visibilité.</small></div></label>
 </section>
-<section class="panel"><div class="panel-title"><div><h2>Publication et contrôles</h2><p>Le mode local ne transmet aucune publication. La visibilité publique reste un choix explicite.</p></div><span class="pill">Postiz</span></div>
+<section class="panel"><div class="panel-title"><div><h2>Publication et contrôles</h2><p>Le mode local ne transmet aucune publication. Une vidéo validée peut être envoyée manuellement en brouillon privé avec les cycles en pause.</p></div><span class="pill">Postiz</span></div>
 <div class="fields"><label>Mode de publication<select name="publication"><option value="local">Production locale uniquement</option><option value="draft">Brouillons Postiz</option><option value="automatic">Programmation automatique</option></select></label>
 <label>Chaîne YouTube connectée<div class="input-group"><input name="channel" list="channels" placeholder="Identifiant Postiz"><datalist id="channels"></datalist><button type="button" id="load">Charger</button></div></label>
 <label>Visibilité<select name="visibility"><option value="unlisted">Non répertoriée</option><option value="private">Privée</option><option value="public">Publique</option></select></label>

@@ -264,6 +264,12 @@ def autopilot_preview(campaign:str="default"):
     if not r: raise HTTPException(409,"Un cycle est actif ou attend votre vérification.")
     return r
 
+@app.post("/api/autopilot/{ident}/draft",status_code=202)
+def autopilot_draft(ident:str,campaign:str="default"):
+    try: return autopilot.reserve_draft(ident,campaign)
+    except ValueError as exc: raise HTTPException(409,str(exc)[:250])
+    except KeyError: raise HTTPException(404,"Chaîne introuvable.")
+
 @app.post("/api/autopilot/{ident}/acknowledge")
 def autopilot_acknowledge(ident:str):
     r=next((x for x in autopilot.history(1000) if x["id"]==ident),None)

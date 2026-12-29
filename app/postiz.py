@@ -30,7 +30,8 @@ class Postiz:
         boundary = uuid.uuid4().hex
         prefix = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
                   f"Content-Type: {'image/jpeg' if path.suffix=='.jpg' else 'video/mp4'}\r\n\r\n").encode()
-        suffix = f"\r\n--{boundary}--\r\n".encode()
+        suffix = (f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"adjust\"\r\n\r\n"
+                  f"false\r\n--{boundary}--\r\n").encode()
         def chunks():
             yield prefix
             with path.open("rb") as f:
