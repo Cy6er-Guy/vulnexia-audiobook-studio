@@ -66,3 +66,35 @@ class DurationRetryTests(unittest.TestCase):
             self.assertEqual(saved["duration_revisions"],2)
             self.assertEqual(len(saved["duration_attempts"]),3)
             self.assertEqual(saved["duration_report"]["status"],"rejected")
+
+    def test_legacy_length_rejection_recovers_using_real_wav_duration(self):
+        import shutil
+        import wave
+        if not shutil.which("ffmpeg"):
+            self.skipTest("FFmpeg required")
+        import hashlib
+        digest=hashlib.sha256(" ".join(self.story.lower().split()).encode()).hexdigest()
+        a.update(self.ident,digest=digest,duration_revisions=1,
+                 duration_attempts=[{"project":self.p["id"],"digest":digest,"raw_seconds":34.58}])
+        first=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        second=" ".join(["La rivière brillait sous les étoiles lointaines."]*15)
+        def audio(scene,lang,cache):
+            cache.mkdir(parents=True,exist_ok=True)
+            out=cache/(str(scene["id"])+".wav")
+            seconds=len(scene["text"].split())*34.58/105
+            with wave.open(str(out),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000)
+                w.writeframes(b"\x00\x00"*round(seconds*48000))
+            return out,[{"start":0,"end":seconds,"text":scene["text"]}]
+        with patch.object(a,"annotate_project",side_effect=self.annotate),patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"),patch("app.providers.tts.make_audio",side_effect=audio):
+            c.return_value.ask.side_effect=[first,"PASS",second,"PASS"]
+            new,scenes,fitted,cache=a.prepare_timed_narration(self.ident,self.p,self.s,60,False)
+            saved=a.history()[0]
+            self.assertEqual(c.return_value.ask.call_count,4)
+            self.assertNotEqual(new["id"],self.p["id"])
+            self.assertEqual(saved["duration_revisions"],2)
+            self.assertEqual(len(saved["duration_attempts"]),1)
+            self.assertEqual(saved["duration_report"]["status"],"accepted")
+            self.assertAlmostEqual(saved["duration_report"]["planned_seconds"],60,delta=.7)
+            self.assertEqual(saved["duration_report"]["words"],210)
+            self.assertEqual(db.get(self.p["id"])["text"],self.story)

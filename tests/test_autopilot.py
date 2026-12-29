@@ -69,6 +69,31 @@ class AutopilotTests(unittest.TestCase):
                 a.write_script(self.s,60)
             self.assertEqual(c.return_value.ask.call_count,2)
 
+    def test_calibrated_manuscript_can_exceed_preferred_word_count(self):
+        first=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        second=" ".join(["Une fenêtre ouverte laissait entrer le vent."]*15)
+        steps=[]
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+            c.return_value.ask.side_effect=[first,"PASS",second,"PASS"]
+            self.assertEqual(a.write_script(self.s,60,steps.append,word_target=182),first+"\n\n"+second)
+            self.assertEqual(c.return_value.ask.call_count,4)
+            self.assertIn("Part 1/2",c.return_value.ask.call_args_list[0].args[0])
+            self.assertIn("Part 2/2",c.return_value.ask.call_args_list[2].args[0])
+            self.assertEqual(steps[-1]["words"],210)
+            self.assertEqual(steps[-1]["word_target"],182)
+
+    def test_calibrated_manuscript_keeps_hard_resource_limits(self):
+        story=" ".join(["Une fenêtre ouverte laissait entrer le vent."]*55)
+        steps=[]
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+            c.return_value.ask.return_value=story
+            with self.assertRaisesRegex(ValueError,"Manuscrit hors budget"):
+                a.write_script(self.s,60,steps.append,word_target=182)
+            self.assertEqual(c.return_value.ask.call_count,2)
+            self.assertEqual(steps[-1]["code"],"manuscript_length")
+            self.assertEqual(steps[-1]["words"],385)
+            self.assertGreater(steps[-1]["words"],steps[-1]["max_words"])
+
     def test_manuscript_retries_confirmed_engine_failure_then_reviews(self):
         story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
         steps=[]

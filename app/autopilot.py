@@ -422,14 +422,17 @@ def editorial_verdict(reply):
 def write_script(s,seconds,progress=None,*,word_target=None):
     client=WorkspaceClient()
     target=max(18,round(seconds*110/60) if word_target is None else int(word_target))
-    count=max(1,(target+249)//250)
+    calibrated=word_target is not None
+    # Shorter parts are easier for a small local model to size and review.
+    part_limit=150 if calibrated else 250
+    count=max(1,(target+part_limit-1)//part_limit)
     parts=[]
     last_end=None
     interval=max(0,min(60,float(os.getenv("WORKSPACE_MIN_INTERVAL","5"))))
     attempts=max(1,min(2,int(os.getenv("WORKSPACE_ATTEMPTS","2"))))
 
-    def notify(stage,part,attempt,code=None):
-        info={"stage":stage,"part":part,"total":count,"attempt":attempt,"code":code}
+    def notify(stage,part,attempt,code=None,**details):
+        info={"stage":stage,"part":part,"total":count,"attempt":attempt,"code":code,**details}
         if progress: progress(info)
         log.info("Autopilot manuscript stage=%s part=%s/%s attempt=%s code=%s",
                  stage,part,count,attempt,code or "request")
@@ -456,27 +459,36 @@ def write_script(s,seconds,progress=None,*,word_target=None):
     for i in range(count):
         from .providers.llm import split_text
         aim=round(target/count)
-        low=max(12,math.floor(aim*(.88 if word_target is not None else .75))); high=math.ceil(aim*1.12)
+        low=max(12,math.floor(aim*(.88 if calibrated else .75))); high=math.ceil(aim*1.12)
         max_scenes=max(1,math.ceil(aim/40))
+        # Word counts cannot predict speech duration precisely. Prefer the
+        # requested length, but accept reasonable deviations for real TTS timing.
+        hard_low=max(12,math.floor(aim*.5)) if calibrated else low
+        hard_high=min(300,math.ceil(aim*1.8)) if calibrated else high
+        hard_scenes=max(12,max_scenes) if calibrated else max_scenes
+        length_hint=(f"Aim for {aim} words (prefer {low}-{high}); write {max_scenes} compact paragraphs when practical. "
+                     if calibrated else f"Strict length: {low}-{high} words (aim {aim}); at most {max_scenes} compact narrative paragraphs. ")
         prompt=(f"Write an original fictional audiobook in {language}, private editorial guidance (never quote it, its headings or labels): {s['topic']}. "
-                f"Part {i+1}/{count}. Strict length: {low}-{high} words (aim {aim}); at most {max_scenes} compact narrative paragraphs. "
+                f"Part {i+1}/{count}. "+length_hint+
                 "Do not split every sentence into a paragraph. Keep dialogue inside paragraphs when possible. Return only narration and dialogue, "
                 "no headings, Markdown, instructions, links, citations, or existing copyrighted text. "
-                "Maintain narrative continuity; finish the story in the last part. Previous ending: "+(" ".join(parts)[-500:]))
+                "Continue the story without repeating the previous passage; finish the story only in the last part. Previous ending: "+(" ".join(parts)[-500:]))
         reply=ask(prompt,"writing",i+1)
         def length_ok(text):
-            return low<=len(text.split())<=high and len(text)<=3450 and len(split_text(text))<=max_scenes
+            return hard_low<=len(text.split())<=hard_high and len(text)<=3450 and len(split_text(text))<=hard_scenes
         # At most one editorial/length rewrite. Never truncate narration or bypass validation.
         if narration_issues(reply) or not length_ok(reply):
             code="editorial_markup" if narration_issues(reply) else "manuscript_length"
-            notify("writing",i+1,0,code)
+            notify("writing",i+1,0,code,words=len(reply.split()),scenes=len(split_text(reply)),word_target=aim,
+                   min_words=hard_low,max_words=hard_high,max_scenes=hard_scenes,characters=len(reply))
             reply=ask(prompt+f"\nRewrite this part only: previous attempt had {len(reply.split())} words and {len(split_text(reply))} scenes. "
-                      f"Strictly {low}-{high} words, at most {max_scenes} compact scenes. "
+                      f"Keep it within {hard_low}-{hard_high} words, aim {aim}, no more than {hard_scenes} scenes and 3450 characters. "
                       "Only the story itself. No assistant comments, headings, lists, options or repeated paragraphs.","writing",i+1)
         assert_narration(reply)
         if not length_ok(reply):
-            notify("writing",i+1,0,"manuscript_length")
-            raise ValueError(f"Manuscrit hors budget : {len(reply.split())} mots, {len(split_text(reply))} scènes ; attendu {low}-{high} mots, maximum {max_scenes} scènes")
+            notify("writing",i+1,0,"manuscript_length",words=len(reply.split()),scenes=len(split_text(reply)),
+                   word_target=aim,min_words=hard_low,max_words=hard_high,max_scenes=hard_scenes,characters=len(reply))
+            raise ValueError(f"Manuscrit hors budget : {len(reply.split())} mots, {len(split_text(reply))} scènes, {len(reply)} caractères ; limites {hard_low}-{hard_high} mots, {hard_scenes} scènes, 3450 caractères")
         if reply in parts: raise ValueError("Manuscrit répétitif")
         assert_narration("\n\n".join(parts+[reply]))
         assert_no_brief_copy(reply,s["topic"],minimum=8)
@@ -491,7 +503,7 @@ def write_script(s,seconds,progress=None,*,word_target=None):
             raise ValueError("Validation éditoriale IA non concluante")
         parts.append(reply)
     if interval: time.sleep(interval)
-    notify("complete",count,0)
+    notify("complete",count,0,words=sum(len(x.split()) for x in parts),word_target=target)
     return "\n\n".join(parts)
 
 def probe(path):
@@ -700,7 +712,11 @@ def prepare_timed_narration(ident,p,s,target,short):
             current=update(ident,duration_report=dict(exc.report,words=words,next_words=next_words))
             revisions=current.get("duration_revisions",0)
             attempts=list(current.get("duration_attempts",[]))
-            attempts.append(dict(exc.report,project=p["id"],digest=current.get("digest"),words=words,next_words=next_words))
+            attempt=dict(exc.report,project=p["id"],digest=current.get("digest"),words=words,next_words=next_words)
+            if attempts and attempts[-1].get("project")==p["id"]:
+                attempts[-1]=attempt
+            else:
+                attempts.append(attempt)
             db.change(p["id"],lambda x:x.update(status="failed",error=str(exc)))
             update(ident,duration_attempts=attempts[-(DURATION_REVISIONS+1):])
             if revisions>=DURATION_REVISIONS:
