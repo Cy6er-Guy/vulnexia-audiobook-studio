@@ -98,6 +98,28 @@ def patch_context(root):
         if e.count(ENGINE_OLD)!=1:
             raise ValueError("Version du moteur Workspace incompatible.")
         e=e.replace(ENGINE_OLD, "        "+MARK+"\n"+ENGINE_INSERT)
+    # Upgrade both a fresh source and an already managed V1 context. Do not
+    # infer availability from HTTP 200 alone or change any browser selectors.
+    if "google_search_page" not in c:
+        old="return {access, answer: count(answer), footer: count(footer), candidates,"
+        new=("return {access, google_search_page: host === 'www.google.com' && path === '/search' && "
+             "new URLSearchParams(location.search).get('udm') === '50', answer: count(answer), footer: count(footer), candidates,")
+        if c.count(old)!=1: raise ValueError("Patch de récupération CLI incompatible.")
+        c=c.replace(old,new)
+    if "workspace_response_missing" not in e:
+        old='                    if type(d.get("access")) is bool: safe["access"]=d["access"]'
+        new=old+'\n                    if type(d.get("google_search_page")) is bool: safe["google_search_page"]=d["google_search_page"]'
+        if e.count(old)!=1: raise ValueError("Patch de diagnostic Workspace incompatible.")
+        e=e.replace(old,new)
+        old='                    raise EngineError("Conteneur de réponse IA absent ou sélecteur invalide. [workspace_selector]")'
+        new='''                    if (code=="selector_missing" and safe.get("status")==200
+                        and safe.get("google_search_page") is True and safe.get("access") is False
+                        and safe.get("answer")==0 and safe.get("footer")==0
+                        and safe.get("main",0)>0 and safe.get("search_results")==0):
+                        raise EngineError("Réponse IA absente sur la page attendue. [workspace_response_missing]")
+'''+old
+        if e.count(old)!=1: raise ValueError("Patch de récupération Workspace incompatible.")
+        e=e.replace(old,new)
     compile(c,str(cli),"exec");compile(e,str(engine),"exec")
     cli.write_text(c);engine.write_text(e)
 

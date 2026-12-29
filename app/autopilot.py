@@ -165,16 +165,22 @@ def resume_project(r,p):
         raise ValueError("Le manuscrit ou les annotations ont été modifiés ; reprise automatique refusée.")
     return p
 
-TRANSIENT_RESUME={"workspace_engine_timeout","workspace_unreachable"}
-def resume_limit(): return max(0,min(2,int(os.getenv("WORKSPACE_AUTO_RESUME_ATTEMPTS","2"))))
+TRANSIENT_RESUME={"workspace_engine_timeout","workspace_unreachable","workspace_response_missing"}
+def resume_limit(): return max(0,min(3,int(os.getenv("WORKSPACE_AUTO_RESUME_ATTEMPTS","3"))))
 def retry_delay(): return max(15,min(120,int(os.getenv("WORKSPACE_AUTO_RESUME_MINUTES","15"))))*60
 
 def resumable_failure(report):
     codes={x["code"] for x in report.get("reasons",[])}
     return bool(codes & TRANSIENT_RESUME) and codes <= TRANSIENT_RESUME|{"workspace_pending","workspace_suspended"}
 
+def local_recovery(r):
+    # A manually resumed scheduled run can never regain automatic publishing
+    # rights, even if the campaign is subsequently re-enabled.
+    return bool(r.get("preview") or r.get("resume_local_only") or
+                (r.get("resume_job") and not r.get("resume_automatic")))
+
 def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
-    """Reserve the same manuscript; manual recovery stays local, automatic requires unchanged active settings."""
+    """Reserve the same manuscript; previews/manual continuations remain local."""
     from .providers.llm import google_mode
     if google_mode()!="workspace": raise ValueError("Le provider Workspace doit être configuré.")
     token=uuid.uuid4().hex
@@ -186,7 +192,7 @@ def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
         rows=[json.loads(row[0]) for row in c.execute("SELECT body FROM auto_runs")]
         r=next((x for x in rows if x["id"]==ident and x.get("campaign","default")==campaign),None)
         report=(r or {}).get("annotation_report") or {}
-        if (not r or r["state"] not in ({"review"} if automatic else {"review","failed","dismissed"}) or r.get("artifact") or r.get("post_id") or not r.get("project")
+        if (not r or r["state"] not in ({"review"} if automatic else {"review","failed","dismissed"}) or r.get("artifact") or r.get("post_id") or r.get("delivery_job") or not r.get("project")
             or r.get("kind")=="derived" or report.get("provider")!="workspace"
             or not report.get("total") or report.get("validated",0)>report["total"]):
             raise ValueError("Aucune annotation Workspace incomplète éligible à la reprise.")
@@ -194,7 +200,7 @@ def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
             cfg=(c.execute("SELECT body FROM auto_settings WHERE id=1").fetchone() if campaign=="default"
                  else c.execute("SELECT body FROM auto_campaigns WHERE id=?",(campaign,)).fetchone())
             current=Settings.model_validate(json.loads(cfg[0])).model_dump() if cfg else {}
-            if (r.get("preview") or not current.get("enabled") or current!=r["settings"]
+            if ((not local_recovery(r) and (not current.get("enabled") or current!=r["settings"]))
                 or not resumable_failure(report) or r.get("auto_resumes",0)>=resume_limit()
                 or not r.get("resume_after") or r["resume_after"]>(now if now is not None else time.time())):
                 raise ValueError("Reprise différée non éligible.")
@@ -205,7 +211,9 @@ def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
         p=resume_project(r,json.loads(row[0]))
         if p["status"]!="failed": raise ValueError("Le projet doit être en échec, sans traitement parallèle.")
         p.update(status="queued",job_id=token,queued_at=time.time(),error=None)
-        r.update(state="queued",resume_job=token,resume_created=time.time(),error=None,resume_after=None,resume_automatic=automatic)
+        local_only=local_recovery(r) or not automatic
+        r.update(state="queued",resume_job=token,resume_created=time.time(),error=None,resume_after=None,
+                 resume_automatic=automatic,resume_local_only=local_only)
         if automatic: r["auto_resumes"]=r.get("auto_resumes",0)+1
         c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
         c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
@@ -363,13 +371,17 @@ def tick(now=None):
         error=r.get("error") or ""
         if codes & hard or any(re.search(r"\b"+code+r"\b",error) for code in hard):
             return
-    # Do not retry previews, closed incidents or refused/ambiguous requests.
+    # Only a persisted, due, bounded recovery is eligible. Local tests stay local.
     for r in rows:
         if r["state"]=="review" and r.get("resume_after") and r["resume_after"]<=now.timestamp():
             try:
                 reserve_resume(r["id"],r.get("campaign","default"),automatic=True,now=now.timestamp())
                 return
             except ValueError: pass
+    # Do not hammer the shared engine with new scheduled cycles during cooldown
+    # or after its recovery budget is exhausted. Explicit dismissal releases it.
+    if any(r["state"] in BLOCK and resumable_failure(r.get("annotation_report") or {}) for r in rows):
+        return
     pending=[]
     for c in campaigns():
         s=c["settings"]
@@ -564,10 +576,12 @@ def annotate_project(ident, project, settings, resume_token=None):
         progress=100 if blocked else 95))
     with db.connection() as c:
         r=json.loads(c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()[0])
+    recoverable=blocked and resumable_failure(report)
+    limit=resume_limit()
     after=(time.time()+retry_delay()*2**r.get("auto_resumes",0)
-           if blocked and not r.get("preview") and (not r.get("resume_job") or r.get("resume_automatic"))
-           and resumable_failure(report) and r.get("auto_resumes",0)<resume_limit() else None)
-    update(ident,annotation_report=report,resume_after=after)
+           if recoverable and r.get("auto_resumes",0)<limit else None)
+    update(ident,annotation_report=report,resume_after=after,
+           auto_resume_limit=limit,recovery_exhausted=bool(recoverable and limit>0 and after is None))
     log.info("Autopilot %s annotation %s/%s provider=%s requests=%s reasons=%s",
              ident,report["validated"],report["total"],mode,report["requests"],dict(reasons))
     if blocked: raise ValueError(message)
@@ -661,7 +675,7 @@ def execute(ident,resume_token=None):
         thumbnail(artifact,thumb,seo["title"],short)
         update(ident,thumbnail=thumb.name)
         current=settings(campaign)
-        if (resume_token and not r.get("resume_automatic")) or s["publication"]=="local" or not current["enabled"] or current!=s:
+        if local_recovery(r) or s["publication"]=="local" or not current["enabled"] or current!=s:
             update(ident,state="validated"); return
         assert_seo_isolated(seo,s["topic"])
         client=Postiz()

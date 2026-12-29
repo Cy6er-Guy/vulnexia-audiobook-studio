@@ -27,7 +27,16 @@ class ResumeTests(unittest.TestCase):
         a.update(self.ident,state="review",project=self.p["id"],digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest(),
                  annotation_report={"provider":"workspace","total":2,"validated":1,"requests":1,"reasons":[{"code":"workspace_engine","count":1}]})
     def test_resume_only_missing_scene_and_never_publish(self):
-        r=a.reserve_resume(self.ident)
+        self.check_successful_resume(False)
+
+    def test_automatic_preview_resume_only_missing_scene_and_never_publish(self):
+        self.check_successful_resume(True)
+
+    def check_successful_resume(self,automatic):
+        if automatic:
+            report=dict(a.history()[0]["annotation_report"],reasons=[{"code":"workspace_response_missing","count":1}])
+            a.update(self.ident,annotation_report=report,resume_after=100)
+        r=a.reserve_resume(self.ident,automatic=automatic,now=100 if automatic else None)
         self.assertEqual(self.queue.return_value.enqueue.call_args.args,("app.autopilot.execute",self.ident,r["resume_job"]))
         with self.assertRaises(ValueError): a.reserve_resume(self.ident)
         result=dict(self.second,annotation_provider="workspace")
@@ -98,6 +107,47 @@ class ResumeTests(unittest.TestCase):
             with patch.object(a,"reconcile"),patch.object(a,"reserve") as reserve,patch.object(a,"reserve_resume") as resume:
                 a.tick()
                 reserve.assert_not_called();resume.assert_not_called()
+
+    def test_preview_automatic_recovery_is_delayed_and_bounded(self):
+        from app.providers.llm import GoogleAIError
+        with patch.dict(a.os.environ,{"WORKSPACE_AUTO_RESUME_ATTEMPTS":"1","WORKSPACE_AUTO_RESUME_MINUTES":"15"}):
+            r=a.reserve_resume(self.ident)
+            with patch("app.providers.llm.WorkspaceAI.annotate",side_effect=GoogleAIError("workspace_response_missing")),patch.object(a,"Postiz") as postiz,patch("app.autopilot.shutil.disk_usage",return_value=MagicMock(free=3*1024**3)):
+                a.execute(self.ident,r["resume_job"])
+                saved=a.history()[0]
+                self.assertEqual(saved["state"],"review")
+                self.assertEqual(saved["annotation_report"]["validated"],1)
+                self.assertTrue(saved["resume_local_only"])
+                due=saved["resume_after"]
+                self.assertGreater(due,a.time.time()+890)
+                with patch.object(a,"reconcile"):
+                    a.tick(dt.datetime.fromtimestamp(due-1,a.UTC))
+                    self.assertEqual(a.history()[0]["state"],"review")
+                    a.tick(dt.datetime.fromtimestamp(due+1,a.UTC))
+                    queued=a.history()[0]
+                    self.assertEqual(queued["state"],"queued")
+                    self.assertEqual(queued["auto_resumes"],1)
+                    self.assertTrue(queued["resume_local_only"])
+                    a.execute(self.ident,queued["resume_job"])
+                    exhausted=a.history()[0]
+                    self.assertEqual(exhausted["state"],"review")
+                    self.assertIsNone(exhausted["resume_after"])
+                    self.assertTrue(exhausted["recovery_exhausted"])
+                    a.tick(dt.datetime.fromtimestamp(due+3600,a.UTC))
+                    self.assertEqual(a.history()[0]["state"],"review")
+                postiz.assert_not_called()
+            self.assertEqual(db.get(self.p["id"])["scenes"][0],self.first)
+
+    def test_manual_scheduled_recovery_never_reacquires_publication(self):
+        s=dict(self.s,enabled=False,publication="automatic")
+        a.update(self.ident,preview=False,settings=s)
+        a.reserve_resume(self.ident)
+        report=dict(a.history()[0]["annotation_report"],reasons=[{"code":"workspace_response_missing","count":1}])
+        a.update(self.ident,state="review",annotation_report=report,resume_after=100)
+        db.change(self.p["id"],lambda p:p.update(status="failed"))
+        r=a.reserve_resume(self.ident,automatic=True,now=100)
+        self.assertTrue(r["resume_local_only"])
+        self.assertTrue(a.local_recovery(r))
 
     def test_active_campaign_or_modified_manuscript_rejected(self):
         a.save(a.Settings.model_validate(dict(self.s,enabled=True)))

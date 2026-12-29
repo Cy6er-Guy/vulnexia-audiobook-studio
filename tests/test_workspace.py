@@ -51,7 +51,7 @@ class TestWorkspace(unittest.TestCase):
                 direct.assert_not_called()
     def test_selector_access_and_http_diagnostics_never_retry(self):
         from io import BytesIO
-        for code in ("workspace_selector","workspace_access","workspace_engine_http"):
+        for code in ("workspace_selector","workspace_access","workspace_engine_http","workspace_response_missing"):
             with self.subTest(code=code),patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
                 error=HTTPError("https://workspace.example",502,"test",{},BytesIO(json.dumps({"reply":"["+code+"]"}).encode()))
                 op=build.return_value

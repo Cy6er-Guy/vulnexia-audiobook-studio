@@ -55,6 +55,44 @@ class WorkspaceSourceTests(unittest.TestCase):
         shutil.rmtree(self.source)
         self.assertEqual(self.invoke().returncode, 0)
         self.assertEqual((ctx/"engine.py").read_text().count("# VULNEXIA_STUDIO_SELECTOR_DIAGNOSTICS_V1"),1)
+    def test_missing_response_is_recoverable_only_on_expected_page(self):
+        import json
+        from types import SimpleNamespace
+        self.assertEqual(self.invoke().returncode,0)
+        ctx=self.studio/"workspace-build-context"
+        engine=(ctx/"engine.py").read_text()
+        baseline={"code":"selector_missing","status":200,"answer":0,"footer":0,
+                  "main":2,"search_results":0,"access":False,"google_search_page":True}
+        for changes,expected in [
+            ({},"workspace_response_missing"),
+            ({"google_search_page":False},"workspace_selector"),
+            ({"status":403},"workspace_selector"),
+            ({"code":"selector_ambiguous"},"workspace_selector"),
+            ({"code":"selector_invalid"},"workspace_selector"),
+            ({"footer":1},"workspace_selector"),
+            ({"search_results":1},"workspace_selector"),
+            ({"code":"access","access":True},"workspace_access"),
+            ({"access":True},"workspace_selector"),
+            ({"code":"http_error"},"workspace_engine_http"),
+        ]:
+            with self.subTest(changes=changes):
+                data=dict(baseline,**changes)
+                ns={"EngineError":RuntimeError,"proc":SimpleNamespace(returncode=1),
+                    "answer":"","diagnostic":"GAI_DIAGNOSTIC "+json.dumps(data)}
+                exec(engine,ns)
+                with self.assertRaisesRegex(RuntimeError,expected): ns["invoke"]()
+
+    def test_upgrade_v1_context_is_idempotent(self):
+        from scripts.patch_workspace_context import MARK,CLI_PATCH,ENGINE_INSERT,patch_context
+        (self.source/"scripts/patch_cli.py").write_text("from pathlib import Path\np=Path('/app/cli/gai.js')\np.write_text('previousMarkdown')\n"+CLI_PATCH)
+        (self.source/"engine.py").write_text("def invoke():\n    if True:\n        "+MARK+"\n"+ENGINE_INSERT+"\n")
+        patch_context(self.source)
+        first=[(self.source/f).read_text() for f in ("scripts/patch_cli.py","engine.py")]
+        self.assertIn("google_search_page",first[0])
+        self.assertIn("workspace_response_missing",first[1])
+        patch_context(self.source)
+        self.assertEqual(first,[(self.source/f).read_text() for f in ("scripts/patch_cli.py","engine.py")])
+
     def test_incomplete_source_fails_without_modifying_context(self):
         self.assertEqual(self.invoke().returncode, 0)
         (self.source / "server.py").unlink()

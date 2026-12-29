@@ -110,6 +110,7 @@ GOOGLE_ERRORS={
     "workspace_auth":"authentification Workspace refusée",
     "workspace_busy":"Workspace occupé ou limitation signalée",
     "workspace_engine":"moteur IA Workspace indisponible",
+    "workspace_response_missing":"réponse IA temporairement absente sur la page Google attendue",
     "workspace_selector":"conteneur de réponse Google absent, ambigu ou sélecteur invalide",
     "workspace_access":"accès Google refusé ou interaction requise",
     "workspace_engine_http":"Google a répondu en erreur HTTP",
