@@ -590,8 +590,13 @@ Documentation amont : [configuration de YouTube dans Postiz](https://docs.postiz
 
 #### 6. Relier Postiz à la chaîne autonome du Studio
 
-Dans les paramètres de Postiz (Settings / API), récupérer la clé API du
-compte Postiz. Ce n'est ni le secret OAuth Google ni une clé YouTube Data API.
+Si l'interface `/autopilot` affiche **Postiz · clé à configurer**, la clé API
+Postiz n'a pas encore été chargée par le Studio, même si YouTube est déjà
+connecté dans Postiz. Se connecter à Postiz, ouvrir les paramètres
+(Settings / API, ou Settings / Developer selon la version), puis copier la
+clé API du compte. Ce n'est ni le secret OAuth Google ni une clé YouTube Data
+API. Modifier le fichier `.env` existant à la racine du Studio (`nano .env`) ;
+ne pas réinitialiser les autres secrets.
 
 ```dotenv
 POSTIZ_API_URL=http://postiz:5000/api/public/v1
@@ -601,11 +606,21 @@ YOUTUBE_DATA_API_KEY=
 ```
 
 L'adresse interne reste identique même si le port hôte ou le domaine public
-change. Appliquer la configuration :
+change : `postiz` est le nom DNS du service Compose, `5000` son port HTTP
+interne et `45678` le port publié sur l'hôte. Ne pas remplacer l'adresse
+interne par l'URL publique du serveur, ni saisir cette URL seule comme une
+commande shell. Appliquer la configuration sans reconstruction des images
+ni suppression des volumes :
 
 ```bash
-bash start.sh up
+chmod 600 .env
+docker compose up -d --no-deps --force-recreate web worker autopilot
 ```
+
+Sur une installation déjà mise à jour avec `compose.source.yml`, conserver
+les mêmes options `-f docker-compose.yml -f compose.source.yml` pour la
+recréation. La commande `bash start.sh up` convient aussi à un démarrage
+complet de la stack, mais n'est pas nécessaire pour changer uniquement la clé.
 
 Contrôle non destructif, sans afficher la clé ni envoyer de publication :
 
@@ -630,7 +645,28 @@ except urllib.error.URLError:
 PY
 ```
 
-Ouvrir `/autopilot`, créer les configurations de chaîne, renseigner
+Résultat attendu et **validé sur le serveur de recette le 29 décembre 2026** :
+
+```text
+API Postiz : HTTP 200
+```
+
+Le test confirme la résolution du nom de service interne, la réponse HTTP
+et l'authentification de l'API sur `/integrations`, sans publier de vidéo.
+Le retour utilisateur confirme que la configuration du Studio fonctionne.
+Ce test ne valide pas encore un envoi vidéo ou une publication YouTube.
+
+Un simple `curl` sur l'URL de base `/api/public/v1` (sans endpoint) peut
+renvoyer `404 Cannot GET /public/v1` : ce comportement a été observé lors de
+la recette et n'indique pas une panne. Utiliser un endpoint existant comme
+`/integrations`, avec l'en-tête `Authorization` contenant la clé Postiz.
+Pour diagnostiquer un échec du test, un 401/403 oriente vers la clé ou ses
+permissions, tandis qu'un 404 sur `/integrations` nécessite de vérifier le
+chemin et la configuration du proxy. Un 200 ne garantit pas que la liste
+contienne déjà une chaîne ; vérifier la sélection dans l'interface.
+
+Rafraîchir `/autopilot` après la recréation : l'indication de clé manquante
+doit disparaître. Ouvrir `/autopilot`, créer les configurations de chaîne, renseigner
 l'intégration YouTube appropriée pour chacune, puis tester d'abord en local,
 ensuite en brouillon. Une intégration Postiz ne peut être assignée à deux
 configurations de publication. Les histoires, préférences, créneaux et
@@ -678,6 +714,8 @@ avant de transmettre des logs. Ne pas publier la sortie complète de
 
 | Symptôme | Action |
 |---|---|
+| `Postiz · clé à configurer` dans le Studio | Récupérer la clé API dans Postiz, renseigner `POSTIZ_API_KEY` dans `.env`, recréer `web worker autopilot` et tester `/integrations`. |
+| `404 Cannot GET /public/v1` sur l’URL de base | Tester un endpoint réel avec la clé, par exemple `GET /api/public/v1/integrations` ; voir étape 6. |
 | Compte local créé mais connexion impossible | Vérifier les URL, les cookies, le parcours sur le même domaine et le proxy ; pour un test HTTP privé seulement, `POSTIZ_NOT_SECURED=true`. |
 | Google 400 `Missing required parameter: client_id` | Renseigner les deux variables OAuth et recréer Postiz ; le login Google de Postiz est une fonctionnalité distincte. |
 | Google 403 `access_denied` (application en test) | Ajouter le compte à l'audience des testeurs du bon projet et vérifier les politiques du compte. |
