@@ -52,6 +52,23 @@ class AutopilotTests(unittest.TestCase):
             c.return_value.ask.return_value="too short"
             with self.assertRaises(ValueError): a.write_script(self.s,60)
 
+    def test_oversized_manuscript_rewritten_before_review(self):
+        story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        steps=[]
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+            c.return_value.ask.side_effect=[story+" "+story,story,"PASS"]
+            self.assertEqual(a.write_script(self.s,60,steps.append),story)
+            self.assertEqual(c.return_value.ask.call_count,3)
+            self.assertTrue(any(x["code"]=="manuscript_length" for x in steps))
+
+    def test_persistent_length_failure_stops_before_review(self):
+        story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*30)
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+            c.return_value.ask.return_value=story
+            with self.assertRaisesRegex(ValueError,"Manuscrit hors budget"):
+                a.write_script(self.s,60)
+            self.assertEqual(c.return_value.ask.call_count,2)
+
     def test_manuscript_retries_confirmed_engine_failure_then_reviews(self):
         story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
         steps=[]

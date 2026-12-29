@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -420,7 +421,7 @@ def editorial_verdict(reply):
 
 def write_script(s,seconds,progress=None):
     client=WorkspaceClient()
-    target=max(35,round(seconds*125/60))
+    target=max(18,round(seconds*110/60))
     count=max(1,(target+249)//250)
     parts=[]
     last_end=None
@@ -453,19 +454,29 @@ def write_script(s,seconds,progress=None):
 
     language={"fr":"French","en":"English","ar":"Arabic"}[s["language"]]
     for i in range(count):
+        from .providers.llm import split_text
+        aim=round(target/count)
+        low=max(12,math.floor(aim*.75)); high=math.ceil(aim*1.12)
+        max_scenes=max(1,math.ceil(aim/40))
         prompt=(f"Write an original fictional audiobook in {language}, private editorial guidance (never quote it, its headings or labels): {s['topic']}. "
-                f"Part {i+1}/{count}, about {round(target/count)} words. Return only narration and dialogue, "
+                f"Part {i+1}/{count}. Strict length: {low}-{high} words (aim {aim}); at most {max_scenes} compact narrative paragraphs. "
+                "Do not split every sentence into a paragraph. Keep dialogue inside paragraphs when possible. Return only narration and dialogue, "
                 "no headings, Markdown, instructions, links, citations, or existing copyrighted text. "
                 "Maintain narrative continuity; finish the story in the last part. Previous ending: "+(" ".join(parts)[-500:]))
         reply=ask(prompt,"writing",i+1)
-        # One bounded rewrite for a malformed OUTPUT, never for a refused request.
-        if narration_issues(reply):
-            notify("writing",i+1,0,"editorial_markup")
-            reply=ask(prompt+"\nImportant: write ONLY the story itself. No assistant comments, headings, lists, options or repeated paragraphs.","writing",i+1)
+        def length_ok(text):
+            return low<=len(text.split())<=high and len(text)<=3450 and len(split_text(text))<=max_scenes
+        # At most one editorial/length rewrite. Never truncate narration or bypass validation.
+        if narration_issues(reply) or not length_ok(reply):
+            code="editorial_markup" if narration_issues(reply) else "manuscript_length"
+            notify("writing",i+1,0,code)
+            reply=ask(prompt+f"\nRewrite this part only: previous attempt had {len(reply.split())} words and {len(split_text(reply))} scenes. "
+                      f"Strictly {low}-{high} words, at most {max_scenes} compact scenes. "
+                      "Only the story itself. No assistant comments, headings, lists, options or repeated paragraphs.","writing",i+1)
         assert_narration(reply)
-        if len(reply.split())<max(15,target/count*.55) or len(reply)>3450:
-            notify("writing",i+1,0,"incomplete_manuscript")
-            raise ValueError("Manuscrit incomplet")
+        if not length_ok(reply):
+            notify("writing",i+1,0,"manuscript_length")
+            raise ValueError(f"Manuscrit hors budget : {len(reply.split())} mots, {len(split_text(reply))} scènes ; attendu {low}-{high} mots, maximum {max_scenes} scènes")
         if reply in parts: raise ValueError("Manuscrit répétitif")
         assert_narration("\n\n".join(parts+[reply]))
         assert_no_brief_copy(reply,s["topic"],minimum=8)
@@ -495,6 +506,54 @@ def vertical(source,path,start,end,title=None):
            *(["-metadata","title="+title] if title else []),"-c:v","libx264",
            "-preset","veryfast","-threads",str(config.THREADS),"-r","30","-c:a","aac","-b:a","192k","-movflags","+faststart",path)
 
+def duration_bounds(target,short):
+    tolerance=max(10,target*.25)
+    return max(0,target-tolerance),min(target+tolerance,60.5) if short else target+tolerance
+
+
+def fit_narration_audio(entries,target,short,cache):
+    """Fit actual speech audio, with pitch-preserving bounded tempo and synced cues.
+    Entries are (scene, original WAV, cues). Never modify original audio or text.
+    """
+    from .providers.tts import duration,tempo_filters
+    from .providers.common import key
+    sizes=[duration(row[1]) for row in entries]
+    if not sizes or any(not math.isfinite(x) or x<=0 for x in sizes):
+        raise ValueError("Durée audio invalide")
+    raw=sum(sizes)
+    # Reserve room for CFR frame rounding and mux overhead; Short source must be <=60s.
+    desired=min(target,60) if short else target
+    desired=max(1,desired-len(entries)/config.FPS-.15)
+    speed=max(.85,min(1.20,raw/desired))
+    if abs(speed-1)<.005: speed=1.0
+    low,high=duration_bounds(target,short)
+    if short: high=min(high,60)
+    predict=raw/speed+len(entries)/config.FPS
+    if predict<low or predict>high:
+        raise ValueError(f"Narration hors tolérance avant rendu : {raw:.1f}s (cible {target}s) ; manuscrit à ajuster")
+    fitted=[]
+    for (scene,path,cues),original in zip(entries,sizes):
+        if speed==1:
+            fitted.append((scene,path,cues)); continue
+        path=Path(path)
+        out=cache/(key("autopilot-duration-v1",path.name,round(speed,5))+".wav")
+        if not out.exists():
+            tmp=out.with_suffix(".tmp.wav")
+            try:
+                ffmpeg("-i",path,"-af",tempo_filters(speed),"-ac","1","-ar","48000","-c:a","pcm_s16le",tmp)
+                os.replace(tmp,out)
+            finally: tmp.unlink(missing_ok=True)
+        measured=duration(out)
+        if not math.isfinite(measured) or measured<=0: raise ValueError("Durée audio ajustée invalide")
+        ratio=measured/original
+        fitted.append((scene,out,[dict(c,start=c["start"]*ratio,end=c["end"]*ratio) for c in cues]))
+    actual=sum(math.ceil(duration(row[1])*config.FPS)/config.FPS for row in fitted)
+    if actual<low or actual>high:
+        raise ValueError(f"Narration hors tolérance avant rendu : {actual:.1f}s (cible {target}s)")
+    return fitted,{"target_seconds":target,"raw_seconds":round(raw,3),"planned_seconds":round(actual,3),
+                   "tempo":round(speed,5),"scenes":len(entries)}
+
+
 def validate(path,target,short):
     info=probe(path); v=next(x for x in info["streams"] if x["codec_type"]=="video")
     a=next(x for x in info["streams"] if x["codec_type"]=="audio")
@@ -504,7 +563,8 @@ def validate(path,target,short):
     from .providers.video import frame_rate_exact
     if not frame_rate_exact(v):
         raise ValueError(f"Fréquence d'image non conforme : moyenne={v.get('avg_frame_rate')}, nominale={v.get('r_frame_rate')} ; attendu 30/1")
-    if abs(seconds-target)>max(10,target*.25) or (short and seconds>60.5): raise ValueError(f"Durée hors tolérance : {seconds:.1f}s")
+    low,high=duration_bounds(target,short)
+    if not math.isfinite(seconds) or not low<=seconds<=high: raise ValueError(f"Durée hors tolérance : {seconds:.1f}s")
     run(["ffmpeg","-v","error","-xerror","-nostdin","-i",path,"-f","null","-"],timeout=config.JOB_TIMEOUT)
     result=run(["ffmpeg","-hide_banner","-nostdin","-i",path,"-af","loudnorm=print_format=json","-vn","-f","null","-"],timeout=config.JOB_TIMEOUT)
     loudness=float(json.loads(re.findall(r"\{[^{}]+\}",result.stderr.decode())[-1])["input_i"])
@@ -638,6 +698,14 @@ def execute(ident,resume_token=None):
                 assert_no_brief_copy(prompt,s["topic"])
                 if not scene["visual_prompt"].endswith(", "+NO_IMAGE_TEXT):
                     scene["visual_prompt"]+=", "+NO_IMAGE_TEXT
+            update(ident,state="rendering")
+            folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
+            spoken=[]
+            for x in annotated:
+                audio,cues=make_audio(x,s["language"],cache)
+                spoken.append((x,audio,cues))
+            fitted,timing=fit_narration_audio(spoken,target,short,cache)
+            update(ident,duration_report=timing)
             # Resolve the story-specific title before FFmpeg writes container metadata.
             # A failed SEO request is recoverable with the 100%-annotated project.
             seo=r.get("seo")
@@ -646,12 +714,7 @@ def execute(ident,resume_token=None):
             assert_seo_isolated(seo,s["topic"])
             update(ident,seo=seo)
             p=db.change(p["id"],lambda x:x.update(title=seo["title"],scenes=annotated))
-            update(ident,state="rendering")
-            folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
-            entries=[]
-            for x in annotated:
-                a,cues=make_audio(x,s["language"],cache)
-                entries.append((x,a,make_image(x,cache),cues))
+            entries=[(x,audio,make_image(x,cache),cues) for x,audio,cues in fitted]
             source=VideoProvider().render(p,entries,folder)
             db.change(p["id"],lambda x:x.update(status="ready",progress=100,rendered=True))
             start=0; end=float(probe(source)["format"]["duration"])
