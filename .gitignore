@@ -7,3 +7,4 @@ models/
 .venv/
 /workspace-secrets/
 /workspace-ca.pem
+.env.before-workspace.*

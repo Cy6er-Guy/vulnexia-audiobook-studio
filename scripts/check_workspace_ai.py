@@ -10,6 +10,7 @@ from app.providers.workspace import WorkspaceClient, WorkspaceError
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Live Workspace API diagnostic with synthetic text only.")
     parser.add_argument("--multi",action="store_true",help="Test 3 distinct scenes instead of one")
+    parser.add_argument("--health-only",action="store_true",help="Validate HTTPS and API authentication without contacting Google")
     args=parser.parse_args()
     os.environ["LLM_PROVIDER"]="workspace"
     try:
@@ -18,6 +19,8 @@ if __name__=="__main__":
     except WorkspaceError as e:
         print("API Workspace:",e.code)
         sys.exit(1)
+    if args.health_only:
+        sys.exit(0 if health.get("status")=="ok" and health.get("api_version")=="1" else 1)
     text="Layla tremblait de peur en entendant des pas dans le couloir sombre."
     if args.multi:
         text+="\n\nSami se mit à rire en découvrant la surprise.\n\nLa pluie tombait sur les fenêtres du vieux château."

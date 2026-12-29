@@ -34,7 +34,8 @@ flowchart LR
   API --> DB[(SQLite WAL)]
   API --> Q[(Valkey AOF / RQ)]
   Q --> W[Worker CPU]
-  W --> L[Google AI CLI / Rules / Ollama]
+  W --> L[Workspace HTTPS / Rules / Ollama / Google CLI]
+  L --> WS[Workspace :55662, Google AI CLI]
   W --> T[Piper / eSpeak / command]
   W --> I[Procedural / Assets / command]
   T --> C[(Cache local)]
@@ -58,6 +59,8 @@ app/
     video.py              clips, sous-titres, loudnorm, MP4
   static/                 interface studio
 scripts/worker.sh         modèles puis worker
+scripts/init_workspace.py création des secrets et TLS internes
+start.sh                  lancement, mise à niveau et diagnostic
 tests/                    tests unitaires, média et HTTP E2E
 docker-compose.yml
 .env.example
@@ -228,51 +231,83 @@ Le budget et l'intervalle sont propres au job, pas aux autres clients Workspace.
 La limite API de 4000 caractères est respectée ; un prompt hors limite est rejeté
 avec diagnostic. La disponibilité du moteur sous-jacent n'est pas garantie.
 
-### Installation sur le même serveur
+### Workspace intégré à la stack (par défaut)
 
-Depuis Audiobook Studio (adapter les chemins si nécessaire), comme root :
+Le service `workspace` est construit depuis le dépôt GitHub ci-dessus, fixé au
+commit vérifié. Il écoute sur le port interne **55662**, publié sur
+`127.0.0.1:55662` par défaut. L'installation Workspace indépendante sur 55661
+n'est ni modifiée ni arrêtée. Un nouveau stockage Workspace indépendant est créé.
 
-```bash
-AI=/home/jaber/AI_local/Vulnexia-AI-Workspace-main
-openssl x509 -in "$AI/certs/cert.pem" -noout -subject -ext subjectAltName
-install -m 644 "$AI/certs/cert.pem" workspace-ca.pem
-install -d -m 700 workspace-secrets
-install -m 400 -o 10001 -g 10001 "$AI/secrets/api_token" workspace-secrets/api_token
-```
-
-Si Workspace utilise un certificat TLS public déjà approuvé, la CA fournie peut
-être omise en configurant uniquement le jeton (adapter l'override).
-Modifier **les lignes existantes** dans .env, sans remplacer le mot de passe ni
-les autres réglages :
+Le service ponctuel `workspace-init` (état Exited 0 attendu) prépare quatre
+volumes nommés : données, certificat/clé, secrets serveur, certificat public
+et jeton API pour le worker. Pas de clé privée ni de mot de passe admin exposés
+au worker. Les jetons et certificats sont générés automatiquement et conservés
+lors des redémarrages. Le certificat couvre workspace, localhost et 127.0.0.1.
+La vérification TLS et l'authentification restent actives. En cas d'expiration
+du certificat, sauvegarder les volumes puis renouveler ensemble certificat
+et clé dans workspace-certs et relancer workspace-init avant Workspace.
+Le worker attend la santé de Workspace ; le contrôle de santé ne contacte pas Google.
 
 ```dotenv
 LLM_PROVIDER=workspace
 INSTALL_GOOGLE_AI=0
-WORKSPACE_API_URL=https://IP_OU_DNS_DU_CERTIFICAT:55661/api/v1
-WORKSPACE_TOKEN_FILE=/run/workspace/api_token
-WORKSPACE_CA_FILE=/run/workspace/ca.pem
-WORKSPACE_TIMEOUT=700
-WORKSPACE_MIN_INTERVAL=5
-WORKSPACE_MAX_REQUESTS=100
+WORKSPACE_BIND_IP=127.0.0.1
+WORKSPACE_PORT=55662
+WORKSPACE_CPUS=2
+WORKSPACE_MEMORY=3g
 ```
 
-Remplacer IP_OU_DNS_DU_CERTIFICAT par une adresse joignable depuis le conteneur
-et présente dans les SAN du certificat. Ne pas utiliser localhost : il désigne
-le conteneur lui-même. host.docker.internal est ajouté par l'override, mais ne
-peut être utilisé en HTTPS que si le certificat couvre ce nom. Ne pas désactiver
-la vérification TLS. Le token n'est pas ajouté à Git ni à l'image Docker.
-Si le certificat ou le jeton est renouvelé, recopier puis recréer le worker.
+Compose impose l'adresse interne `https://workspace:55662/api/v1` et les chemins
+de certificat/jeton montés en lecture seule. Les anciennes variables
+WORKSPACE_API_URL, WORKSPACE_CA_FILE, WORKSPACE_TOKEN_FILE (y compris les
+valeurs vides) sont écrasées dans le worker ; aucune copie manuelle de fichiers.
+Le fichier compose.workspace.yml reste un override vide pour compatibilité
+avec les anciennes commandes. Les anciens fichiers workspace-ca.pem et
+workspace-secrets locaux ne sont plus utilisés.
 
-Pour les images V4/V5 existantes, sans reconstruction :
+Installation neuve : copier .env.example, définir STUDIO_PASSWORD, puis :
 
 ```bash
-docker compose -f docker-compose.yml -f compose.source.yml -f compose.workspace.yml up -d --no-build --force-recreate --no-deps web worker
-docker compose exec worker python scripts/check_workspace_ai.py
+bash start.sh up
+bash start.sh check
+bash start.sh test-ai
 ```
 
-Pour une installation neuve ou une prochaine reconstruction, avec
-INSTALL_GOOGLE_AI=0, supprimer compose.source.yml de la commande et utiliser
-`docker compose -f docker-compose.yml -f compose.workspace.yml up -d --build`.
-Réutiliser les overrides lors de toute recréation. Le test réel utilise uniquement
-un texte fictif ; `--multi` teste trois scènes. Le test health ne valide que le
-serveur, tandis que le test d'annotation valide aussi le moteur.
+### Mise à niveau sans reconstruire les images Studio existantes
+
+Mettre à jour le code (git pull --ff-only ou extraire le nouveau ZIP par-dessus
+les fichiers, sans écraser .env). Depuis le répertoire existant :
+
+```bash
+bash start.sh upgrade
+```
+
+Le script sauvegarde .env, active Workspace, désactive l'installation du CLI
+dans le worker et construit uniquement Workspace. Il réutilise les images web
+et worker existantes avec compose.source.yml, sans supprimer les volumes
+studio-data, voices ou queue-data. La première construction de Workspace
+télécharge encore son propre navigateur ; prévoir de l'espace disque.
+Une installation neuve ou si les images Studio ne sont pas présentes nécessite
+`bash start.sh up`. Attention : après upgrade, continuer à utiliser
+compose.source.yml lors des recréations jusqu'à un rebuild complet du Studio.
+
+```bash
+bash start.sh status
+bash start.sh check
+bash start.sh test-ai
+bash start.sh logs
+```
+
+Pour ouvrir l'interface Workspace à distance, préférer un tunnel
+`ssh -L 55662:127.0.0.1:55662 utilisateur@serveur` puis
+https://localhost:55662. Le certificat auto-signé doit être vérifié et approuvé
+sur le client ; le mot de passe généré se consulte localement avec
+`bash start.sh workspace-password`. Ne pas exposer les identifiants.
+Le port publié est personnalisable par WORKSPACE_PORT, sans modifier l'URL interne.
+
+Le test de santé vérifie le réseau interne, TLS et l'authentification. Le test
+IA envoie trois passages fictifs au moteur et peut échouer si Google est
+indisponible. Dans ce cas, les règles locales restent disponibles et les scènes
+peuvent être réanalysées ultérieurement. Workspace consomme environ 3 Go de RAM
+au maximum par défaut, en plus du worker (4 Go). Le projet ne supprime pas
+automatiquement l'instance indépendante ou ses données.

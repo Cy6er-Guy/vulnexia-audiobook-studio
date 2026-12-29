@@ -30,12 +30,74 @@ services:
       context: .
       target: worker
       args:
-        INSTALL_GOOGLE_AI: "${INSTALL_GOOGLE_AI:-1}"
+        INSTALL_GOOGLE_AI: "${INSTALL_GOOGLE_AI:-0}"
+    environment:
+      BIND_IP: "${BIND_IP:-0.0.0.0}"
+      DATA_DIR: /data
+      MODELS_DIR: /models
+      REDIS_URL: redis://valkey:6379/0
+      WORKSPACE_API_URL: https://workspace:55662/api/v1
+      WORKSPACE_TOKEN_FILE: /run/workspace/api_token
+      WORKSPACE_CA_FILE: /run/workspace/ca.pem
+    volumes:
+      - studio-data:/data
+      - voices:/models
+      - workspace-client:/run/workspace:ro
+    depends_on:
+      valkey:
+        condition: service_healthy
+      workspace:
+        condition: service_healthy
     shm_size: 512m
     command: ["sh","scripts/worker.sh"]
     cpus: ${WORKER_CPUS:-4}
     mem_limit: ${WORKER_MEMORY:-4g}
     stop_grace_period: 60s
+  workspace-init:
+    image: python:3.12-slim-bookworm
+    user: "0:0"
+    network_mode: none
+    command: ["python", "/bootstrap/init_workspace.py"]
+    volumes:
+      - ./scripts/init_workspace.py:/bootstrap/init_workspace.py:ro
+      - workspace-data:/workspace/data
+      - workspace-certs:/workspace/certs
+      - workspace-secrets:/workspace/secrets
+      - workspace-client:/workspace/client
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+  workspace:
+    build:
+      context: https://github.com/Cy6er-Guy/Vulnexia-AI-Workspace.git#93872a257e9e86fcd6acce0ea6bd9baa95d85b89
+    init: true
+    ports:
+      - "${WORKSPACE_BIND_IP:-127.0.0.1}:${WORKSPACE_PORT:-55662}:55662"
+    volumes:
+      - workspace-data:/app/data
+      - workspace-certs:/app/certs:ro
+      - workspace-secrets:/app/secrets:ro
+    environment:
+      TZ: Europe/Paris
+      PORT: "55662"
+      APP_USERNAME: "${WORKSPACE_USER:-admin}"
+      APP_PASSWORD_FILE: /app/secrets/admin_password
+      APP_API_TOKEN_FILE: /app/secrets/api_token
+      CONTEXT_CHARS: "6000"
+    depends_on:
+      workspace-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    shm_size: 512m
+    cpus: ${WORKSPACE_CPUS:-2}
+    mem_limit: ${WORKSPACE_MEMORY:-3g}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import ssl,urllib.request; from pathlib import Path; r=urllib.request.Request('https://localhost:55662/api/v1/health',headers={'Authorization':'Bearer '+Path('/app/secrets/api_token').read_text().strip()}); urllib.request.urlopen(r,context=ssl.create_default_context(cafile='/app/certs/cert.pem'),timeout=5).close()"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
   valkey:
     image: valkey/valkey:8.0-alpine
     command: ["valkey-server","--appendonly","yes"]
@@ -62,3 +124,7 @@ volumes:
   voices:
   queue-data:
   ollama-data:
+  workspace-data:
+  workspace-certs:
+  workspace-secrets:
+  workspace-client:

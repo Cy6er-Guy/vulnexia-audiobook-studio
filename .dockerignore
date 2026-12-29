@@ -6,3 +6,4 @@ data
 models
 workspace-secrets
 workspace-ca.pem
+.env.before-workspace.*
