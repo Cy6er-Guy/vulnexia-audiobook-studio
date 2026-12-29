@@ -120,7 +120,9 @@ GOOGLE_AI_ATTEMPTS=2
 GOOGLE_AI_FAILURE_LIMIT=3
 ```
 
-Le worker Docker installe Node.js 22, Camoufox/Firefox headless, Playwright et les dépendances Linux, puis télécharge [KevCui/google-ai-search-cli](https://github.com/KevCui/google-ai-search-cli/tree/28db72a9ea661fc09ebf4001894e9f602c6e60c6) à un commit précis, avec vérification SHA-256. Le script est accessible via /usr/local/bin/gai. Il n'est pas copié dans ce dépôt : aucune licence explicite n'a été trouvée dans le dépôt amont à ce commit ; vérifier les droits avant toute redistribution de l'image contenant ce script. Le projet VULNEXIA reste GPL-3.0. Pour un build entièrement local côté analyse, utiliser INSTALL_GOOGLE_AI=0 et LLM_PROVIDER=rules (ou ollama).
+Le worker Docker installe Node.js 22, Camoufox/Firefox headless, Playwright et les dépendances Linux, puis télécharge [KevCui/google-ai-search-cli](https://github.com/KevCui/google-ai-search-cli/tree/28db72a9ea661fc09ebf4001894e9f602c6e60c6) à un commit précis, avec vérification SHA-256. Le script est accessible via /usr/local/bin/gai. Il n'est pas copié dans ce dépôt : aucune licence explicite n'a été trouvée dans le dépôt amont à ce commit ; vérifier les droits avant toute redistribution de l'image contenant ce script. Le projet VULNEXIA reste GPL-3.0.
+
+ Pour un build entièrement local côté analyse, utiliser INSTALL_GOOGLE_AI=0 et LLM_PROVIDER=rules (ou ollama).
 
 Chaque scène est envoyée au CLI avec un contexte limité et les voix installées, sans clé ni compte configurés dans VULNEXIA. Le JSON extrait de la réponse texte est validé : personnage, voix installée, émotion, intensité, débit, prompt visuel anglais/français, ambiance et volume. Le texte de narration original n'est pas modifié. Les voix des personnages récurrents sont conservées. Timeout, intervalle minimal, budget de requêtes par projet et nettoyage du groupe de processus navigateur protègent le worker. Une réponse mal formée, incomplète ou un timeout peut être retenté (2 tentatives au total par défaut, au maximum 3). Après échec, les règles locales traitent la scène concernée et Google AI reprend à la suivante. Après 3 scènes consécutives en échec, en cas de refus d'accès ou de limitation explicite, d'erreur du CLI, ou de budget local atteint, le projet continue en règles locales sans tenter de contourner le blocage. Le budget compte toutes les requêtes, y compris les tentatives. Une réponse JSON valide avec les champs narratifs essentiels peut conserver ses annotations même si certaines données audio facultatives manquent ; les valeurs locales de secours sont signalées. L'interface affiche la provenance, le nombre de requêtes et la cause par scène, ainsi qu'un résumé global. Les logs du worker contiennent un code de diagnostic, sans texte du livre ni réponse brute. Le bouton « Réanalyser les scènes locales » reprend uniquement les scènes de provenance rules et conserve leurs textes, identifiants, ainsi que les scènes déjà analysées par Google AI. Les annotations des scènes locales réussies sont remplacées ; celles qui échouent de nouveau restent inchangées sauf diagnostic. Un rendu existant est invalidé si une annotation est remplacée.
 
@@ -374,6 +376,8 @@ Le menu **Chaîne autonome** (`/autopilot`) permet de définir un thème de fict
 
 ### Postiz intégré au même projet Compose
 
+Les captures de ce guide sont des exemples publics de la documentation officielle Postiz (voir [sources et licence](docs/screenshots/postiz/SOURCES.md)). Elles ne montrent pas les données ni les comptes de l'installation de recette. Les écrans Google peuvent changer d'apparence.
+
 `bash start.sh up` initialise les secrets une seule fois puis démarre aussi Postiz, PostgreSQL, Redis, Temporal, PostgreSQL Temporal et Elasticsearch. Le port Postiz est **45678**, lié à 127.0.0.1 par défaut ; aucun port de base de données ni Temporal n'est publié. Le réseau privé dédié ne contient que les dépendances Postiz. Les volumes existants du Studio ne sont pas supprimés. Prévoir plusieurs Gio de stockage et de RAM supplémentaires ; contrôler `df -h /`, `free -h` et les logs avant utilisation. Le tag d'image Postiz officiel est configurable via `POSTIZ_IMAGE` (par défaut latest comme dans le Compose amont).
 
 ```bash
@@ -479,6 +483,16 @@ Google ; aucune API IA payante n'est obligatoire.
 3. Vérifier leur état dans [API et services activés](https://console.cloud.google.com/apis/dashboard).
    Attendre quelques minutes si l'activation vient d'être faite.
 
+**Capture 1 — Ouvrir les API et services activés.**
+
+![Google Cloud : menu APIs and services puis Enabled APIs and services](docs/screenshots/postiz/google-enabled-apis.png)
+
+**Capture 2 — Ouvrir la bibliothèque des API.** Cliquer sur Enable APIs and services et rechercher les trois API YouTube indiquées ci-dessus.
+
+![Google Cloud : bouton Enable APIs and services](docs/screenshots/postiz/google-enable-apis.png)
+
+*Captures de référence issues de la [documentation Postiz](https://docs.postiz.com/self-host/providers/youtube), et non du serveur de recette. Les libellés peuvent évoluer.*
+
 **Retour de recette du 29 décembre 2026 :** sur le serveur de test, Google
 avait accepté le compte OAuth mais Postiz ne pouvait pas charger les chaînes.
 Le backend recevait un 403 de `youtube.googleapis.com/youtube/v3/channels`
@@ -501,6 +515,10 @@ le type adapté au compte (externe pour Gmail personnel), garder le mode Test
 pour la recette et ajouter l'adresse Google propriétaire ou autorisée à
 gérer la chaîne dans les utilisateurs tests. Un compte Google Workspace
 d'entreprise peut aussi nécessiter une autorisation de son administrateur.
+
+**Capture 3 — Audience et utilisateurs tests.** Le bouton Add users permet d'ajouter le compte Google autorisé. Le menu Data access de la même interface permet de déclarer les portées OAuth demandées.
+
+![Google Auth Platform : Audience, Test users, Add users](docs/screenshots/postiz/google-test-users.png)
 
 Dans [Accès aux données](https://console.cloud.google.com/auth/scopes),
 déclarer les portées effectivement demandées par la version Postiz installée.
@@ -551,6 +569,10 @@ pour un test local ; avec le tunnel de l'étape 1, l'URI devient
 `http://localhost:45678/integrations/social/youtube`.
 Ne pas mélanger URL publique et URL localhost dans un même parcours OAuth.
 
+**Capture 4 — URI de redirection du client Web.** Le domaine affiché dans cette capture est un exemple de Postiz : utiliser votre propre URL HTTPS ou localhost via le tunnel.
+
+![Google Cloud : Authorized redirect URIs, chemin integrations social youtube](docs/screenshots/postiz/google-oauth-redirect.png)
+
 Copier le client ID et le secret dans le `.env` local du Studio :
 
 ```dotenv
@@ -597,6 +619,20 @@ connecté dans Postiz. Se connecter à Postiz, ouvrir les paramètres
 clé API du compte. Ce n'est ni le secret OAuth Google ni une clé YouTube Data
 API. Modifier le fichier `.env` existant à la racine du Studio (`nano .env`) ;
 ne pas réinitialiser les autres secrets.
+
+**Schéma de configuration (illustration explicative VULNEXIA, pas une capture de l'interface) :**
+
+```mermaid
+flowchart LR
+  P[Postiz : Settings / API] --> K[Copier la clé API du compte]
+  K --> E[".env : POSTIZ_API_KEY"]
+  E --> R[Recréer web / worker / autopilot]
+  R --> S["Studio : GET /integrations"]
+  S -->|Authorization| A["postiz:5000/api/public/v1"]
+  A -->|HTTP 200| V[Chaînes disponibles dans le Studio]
+```
+
+La clé API est privée : ne jamais l'afficher dans une capture, un ticket ou le README.
 
 ```dotenv
 POSTIZ_API_URL=http://postiz:5000/api/public/v1
