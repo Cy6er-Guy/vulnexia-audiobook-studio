@@ -122,4 +122,30 @@ class AutopilotTests(unittest.TestCase):
             self.assertTrue(saved["scenes"][0]["visual_prompt"].startswith(a.STYLES[self.s["style"]]))
             self.assertEqual(a.history()[0]["annotation_report"]["validated"],1)
 
+    def test_existing_local_preview_repair_is_fail_closed(self):
+        from app import db
+        from scripts import repair_autopilot_video as m
+        with patch.object(a.queueing,"queue"):
+            r=a.reserve(self.s,"repair",dt.datetime.now(a.UTC),preview=True)
+            p=db.create("Test","fr","Un matin.")
+            db.change(p["id"],lambda q:q.update(status="ready",rendered=True))
+            folder=db.root(p["id"])/"output";folder.mkdir(exist_ok=True)
+            source=folder/"video.mp4";source.write_bytes(b"old")
+            a.update(r["id"],state="review",project=p["id"],artifact="video.mp4",
+                     annotation_report={"total":1,"validated":1,"reasons":[]},
+                     error="ValueError: Fréquence d'image non conforme")
+            with patch.object(m,"probe_video_clock",return_value={"r_frame_rate":"25/1","avg_frame_rate":"25/1"}),patch.object(m,"normalize_video_clock",side_effect=lambda src,dst:dst.write_bytes(b"new")),patch.object(a,"validate",side_effect=ValueError("Durée hors tolérance")),patch.object(m,"metadata") as seo:
+                with self.assertRaisesRegex(ValueError,"Durée"):
+                    m.repair(r["id"])
+                seo.assert_not_called()
+            self.assertEqual(source.read_bytes(),b"old")
+            self.assertEqual(a.history()[0]["state"],"review")
+            with patch.object(m,"probe_video_clock",return_value={"r_frame_rate":"25/1","avg_frame_rate":"25/1"}),patch.object(m,"normalize_video_clock",side_effect=lambda src,dst:dst.write_bytes(b"new")),patch.object(a,"validate",return_value={"fps":30}),patch.object(m,"metadata",return_value={"title":"Test"}),patch.object(m,"thumbnail",side_effect=lambda video,dst,*args:dst.write_bytes(b"jpg")),patch.object(a,"Postiz") as postiz:
+                m.repair(r["id"])
+                postiz.assert_not_called()
+            self.assertEqual(source.read_bytes(),b"new")
+            self.assertEqual((folder/("video.before-fps-"+r["id"]+".mp4")).read_bytes(),b"old")
+            self.assertEqual(a.history()[0]["state"],"validated")
+            self.assertIsNone(a.history()[0].get("post_id"))
+
 if __name__=="__main__": unittest.main()

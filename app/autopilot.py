@@ -273,7 +273,9 @@ def validate(path,target,short):
     seconds=float(info["format"]["duration"])
     if (v["width"],v["height"])!=((1080,1920) if short else (1920,1080)) or v["codec_name"]!="h264" or a["codec_name"]!="aac":
         raise ValueError("Format vidéo/audio non conforme")
-    if v["avg_frame_rate"] != "30/1": raise ValueError("Fréquence d'image non conforme")
+    from .providers.video import frame_rate_exact
+    if not frame_rate_exact(v):
+        raise ValueError(f"Fréquence d'image non conforme : moyenne={v.get('avg_frame_rate')}, nominale={v.get('r_frame_rate')} ; attendu 30/1")
     if abs(seconds-target)>max(10,target*.25) or (short and seconds>60.5): raise ValueError(f"Durée hors tolérance : {seconds:.1f}s")
     run(["ffmpeg","-v","error","-xerror","-nostdin","-i",path,"-f","null","-"],timeout=config.JOB_TIMEOUT)
     result=run(["ffmpeg","-hide_banner","-nostdin","-i",path,"-af","loudnorm=print_format=json","-vn","-f","null","-"],timeout=config.JOB_TIMEOUT)
@@ -281,7 +283,7 @@ def validate(path,target,short):
     import math
     if not math.isfinite(loudness) or abs(loudness-float(os.getenv("LOUDNESS_LUFS","-16")))>5:
         raise ValueError("Niveau sonore hors tolérance")
-    return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"decode":"ok"}
+    return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"fps":float(config.FPS),"decode":"ok"}
 
 def annotate_project(ident, project, settings):
     """Persist all results before deciding whether autonomous publication is safe."""

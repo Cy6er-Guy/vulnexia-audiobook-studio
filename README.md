@@ -856,3 +856,16 @@ docker compose logs --tail=100 worker | grep 'Autopilot manuscript'
 ```
 
 Ce test synthétique de rédaction et de validation ne lance ni rendu ni envoi Postiz. Les logs et l'historique distinguent `writing`, `review` et `complete`. Le moteur respecte `WORKSPACE_MIN_INTERVAL` entre appels, et `WORKSPACE_ATTEMPTS` est plafonné à deux pour le manuscrit, avec au moins 30 secondes avant l'unique nouvelle tentative d'une erreur moteur confirmée (ou réponse incomplète). Les erreurs d'authentification, de configuration, de limitation et de transport ambigu arrêtent le traitement. Aucun échec éditorial n'est transformé en succès. Le test ne garantit pas la disponibilité permanente de Google AI. Désactiver les cycles récurrents avant de vérifier et clôturer les anciens incidents, puis lancer un nouveau test local.
+
+
+### Récupérer un test local bloqué sur la fréquence d'image
+
+Le moteur rend les clips à 30 i/s avec une échelle temporelle de 90 kHz et indique leurs durées exactes au concat demuxer. Si FFprobe constate une cadence moyenne ou nominale différente de 30, seul le flux vidéo est normalisé à cadence constante; l'AAC et les chapitres sont conservés. Le contrôle final n'est pas assoupli.
+
+Après mise à jour des sources, mettre les chaînes en pause et attendre la fin des rendus. Pour un test local classique déjà rendu, bloqué spécifiquement sur la fréquence d'image, prendre son identifiant dans l'historique et exécuter :
+
+```bash
+docker compose exec -T worker python -u scripts/repair_autopilot_video.py IDENTIFIANT_DU_TEST
+````
+
+Ne pas clôturer l'incident avant cette réparation. Le script ne relance ni le manuscrit ni les annotations. Il contrôle de nouveau la résolution, les codecs, la cadence, la durée, le décodage et le niveau sonore; puis crée les métadonnées et la miniature, conserve une copie originale et valide le test **local**. Il ne contacte jamais Postiz et refuse les productions publiques, les incidents non éligibles et les cycles actifs. Si un autre contrôle échoue, l'incident reste ouvert et la vidéo source est préservée.
