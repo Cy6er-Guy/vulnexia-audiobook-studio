@@ -335,3 +335,26 @@ indisponible. Dans ce cas, les règles locales restent disponibles et les scène
 peuvent être réanalysées ultérieurement. Workspace consomme environ 3 Go de RAM
 au maximum par défaut, en plus du worker (4 Go). Le projet ne supprime pas
 automatiquement l'instance indépendante ou ses données.
+
+
+### Diagnostic des réponses IA (API saine mais annotations invalides)
+
+Lorsque `bash start.sh check` réussit alors que l'analyse tombe en règles
+locales, TLS et l'authentification fonctionnent, mais la génération ou le
+format de réponse de Google peut être en cause. Workspace demande d'abord
+des champs explicites sur huit lignes (plus adaptés au Markdown du mode
+Recherche), puis un objet JSON compact lors de la deuxième tentative.
+Le parseur valide les cinq champs essentiels, accepte les objets JSON,
+les champs Markdown explicites (y compris les tableaux à deux colonnes) et
+les variantes de clés françaises. Une réponse incomplète ou sans valeurs
+explicites reste rejetée ; aucune annotation IA n'est inventée.
+Les timeouts du moteur Workspace et ses erreurs d'occupation sont distingués
+lorsqu'ils figurent dans la réponse API. Pas de replay d'un timeout ambigu.
+
+Pour examiner la réponse brute, uniquement sur un passage fictif :
+```bash
+docker compose exec -T worker python scripts/check_workspace_ai.py --raw
+```
+Le diagnostic affiche au maximum 4000 caractères par réponse reçue, jamais
+les en-têtes ou le jeton API. Ne pas publier de réponses issues de vrais livres.
+Les logs normaux restent sans texte du livre ni réponse brute.

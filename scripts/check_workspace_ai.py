@@ -1,5 +1,6 @@
 """Opt-in live diagnostic, never used in automatic CI or on real book content."""
 import os
+import json
 import argparse
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Live Workspace API diagnostic with synthetic text only.")
     parser.add_argument("--multi",action="store_true",help="Test 3 distinct scenes instead of one")
     parser.add_argument("--health-only",action="store_true",help="Validate HTTPS and API authentication without contacting Google")
+    parser.add_argument("--raw",action="store_true",help="Print bounded raw replies for the synthetic test only (no real books or credentials)")
     args=parser.parse_args()
     os.environ["LLM_PROVIDER"]="workspace"
     try:
@@ -24,7 +26,9 @@ if __name__=="__main__":
     text="Layla tremblait de peur en entendant des pas dans le couloir sombre."
     if args.multi:
         text+="\n\nSami se mit à rire en découvrant la surprise.\n\nLa pluie tombait sur les fenêtres du vieux château."
-    result,warnings=scenes(text,"fr")
+    def show_reply(reply):
+        print("Réponse IA brute (test fictif, 4000 caractères max):",json.dumps(reply[:4000],ensure_ascii=False),flush=True)
+    result,warnings=scenes(text,"fr",response_observer=show_reply if args.raw else None)
     for s in result:
         print("Scène:",s["id"],"Provider:",s["annotation_provider"],"Requêtes:",s.get("annotation_attempts"))
         print("Emotion:",s["emotion"],"Intensité:",s["intensity"],"Ambiance:",s["ambience"])

@@ -72,3 +72,49 @@ class TestWorkspace(unittest.TestCase):
                 WorkspaceClient().ask("a"*4001)
             self.assertEqual(cm.exception.code,"oversized")
             build.return_value.open.assert_not_called()
+
+    def test_markdown_and_french_fields(self):
+        reply={"reply":"Voici les annotations :\n- **Personnage :** Layla\n- **Émotion :** tense\n- **Intensité :** 94%\n- **Débit :** 0,85\n- **Prompt visuel :** A dark forest\n- **Ambiance :** wind\n- **Volume ambiance :** 22%","meta":{"partial":False}}
+        with patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
+            op=build.return_value
+            op.open.side_effect=[response({"id":7}),response(reply)]
+            result,warnings=scenes("Il pleut.")
+            self.assertFalse(warnings)
+            self.assertEqual(result[0]["annotation_provider"],"workspace")
+            self.assertEqual(result[0]["emotion"],"tendu")
+            self.assertEqual(result[0]["intensity"],.94)
+            self.assertEqual(result[0]["pace"],.85)
+
+    def test_retry_changes_format_and_preserves_input(self):
+        reply={"reply":"No structured response", "meta":{"partial":False}}
+        with patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
+            op=build.return_value
+            op.open.side_effect=[response({"id":7}),response(reply),response({"reply":json.dumps(ANNOTATION),"meta":{"partial":False}})]
+            observed=[]
+            result,warnings=scenes("Il pleut.",response_observer=observed.append)
+            self.assertFalse(warnings)
+            prompts=[json.loads(c.args[0].data)["prompt"] for c in op.open.call_args_list[1:]]
+            self.assertIn("eight separate labeled lines",prompts[0])
+            self.assertIn("single valid JSON object",prompts[1])
+            self.assertTrue(all("Il pleut." in p for p in prompts))
+            self.assertEqual(observed,[reply["reply"],json.dumps(ANNOTATION)])
+
+    def test_table_and_escaped_json(self):
+        from app.providers.llm import extract_annotation, GoogleAIError
+        table="| Field | Value |\n|---|---|\n| speaker | Layla |\n| emotion | tendu |\n| intensity | 0.94 |\n| pace | 0.85 |\n| visual_prompt | A dark forest |"
+        self.assertEqual(extract_annotation(table)["visual_prompt"],"A dark forest")
+        mangled=json.dumps(ANNOTATION).replace('"',r'\"').replace("{",r"\{").replace("}",r"\}")
+        self.assertEqual(extract_annotation(mangled)["speaker"],"Layla")
+        with self.assertRaises(GoogleAIError):
+            extract_annotation("speaker: Layla\nemotion: tendu\nintensity: 0.9")
+
+    def test_workspace_engine_timeout_distinct(self):
+        from io import BytesIO
+        error=HTTPError("https://workspace.example",502,"bad gateway",{},
+                        BytesIO(json.dumps({"reply":"Le moteur a dépassé le délai imparti."}).encode()))
+        with patch.dict(os.environ,ENV),patch("urllib.request.build_opener") as build:
+            op=build.return_value
+            op.open.side_effect=[response({"id":7}),error]
+            result,_=scenes("Il pleut.")
+            self.assertEqual(result[0]["annotation_error_code"],"workspace_engine_timeout")
+            self.assertEqual(op.open.call_count,2)

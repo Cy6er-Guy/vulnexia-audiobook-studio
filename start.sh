@@ -37,7 +37,7 @@ case "${1:-up}" in
   status) docker compose ps -a ;;
   logs) docker compose logs -f workspace worker ;;
   check) docker compose exec -T worker python scripts/check_workspace_ai.py --health-only ;;
-  test-ai) docker compose exec -T worker python scripts/check_workspace_ai.py --multi ;;
+  test-ai) shift; docker compose exec -T worker python scripts/check_workspace_ai.py --multi "$@" ;;
   workspace-password) docker compose exec -T workspace cat /app/secrets/admin_password ;;
   stop) docker compose stop ;;
   *) echo "Usage: $0 [up|upgrade|prepare-workspace [source-dir]|status|logs|check|test-ai|workspace-password|stop]"; exit 1 ;;

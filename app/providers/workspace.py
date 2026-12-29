@@ -60,9 +60,17 @@ class WorkspaceClient:
             return result
         except urllib.error.HTTPError as error:
             status = error.code
+            detail=""
+            if status==502:
+                try:
+                    parsed=json.loads(error.read(8192))
+                    if isinstance(parsed,dict) and isinstance(parsed.get("reply"),str): detail=parsed["reply"].casefold()
+                except (OSError,ValueError,TypeError,AttributeError): pass
             error.close()
             code = ("workspace_auth" if status in (401, 403) else
                     "workspace_busy" if status in (409, 429, 503) else
+                    "workspace_busy" if status == 502 and "occupé" in detail else
+                    "workspace_engine_timeout" if status == 502 and "délai imparti" in detail else
                     "workspace_engine" if status == 502 else
                     "workspace_http")
             raise WorkspaceError(code) from None
