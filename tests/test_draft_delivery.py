@@ -54,6 +54,18 @@ class DraftDelivery(unittest.TestCase):
         self.validate.assert_called_once()
         with self.assertRaises(ValueError): a.reserve_draft(self.ident)
 
+    def test_existing_contaminated_manuscript_cannot_be_promoted(self):
+        db.change(self.row()["project"],lambda p:p.update(text="Une histoire.\n\nSi vous souhaitez orienter la suite, précisez :"))
+        with self.assertRaisesRegex(ValueError,"Manuscrit non publiable"):
+            a.reserve_draft(self.ident)
+        self.client.return_value.upload.assert_not_called()
+
+    def test_fallback_seo_cannot_be_promoted(self):
+        a.update(self.ident,seo=dict(self.row()["seo"],source="local"))
+        with self.assertRaisesRegex(ValueError,"SEO Workspace"):
+            a.reserve_draft(self.ident)
+        self.client.return_value.upload.assert_not_called()
+
     def test_public_or_enabled_campaign_rejected(self):
         for config_change in ({"visibility":"public"},{"enabled":True},{"publication":"local"}):
             a.save(a.Settings.model_validate(dict(self.s.model_dump(),**config_change)))

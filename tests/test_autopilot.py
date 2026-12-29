@@ -89,6 +89,19 @@ class AutopilotTests(unittest.TestCase):
                 c.return_value.ask.side_effect=[story,verdict]
                 with self.assertRaisesRegex(ValueError,"Validation éditoriale"): a.write_script(self.s,60)
 
+    def test_manuscript_rejects_assistant_commentary_before_review(self):
+        story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        contaminated=story+"\n\nSi vous souhaitez orienter la suite de l'histoire, précisez :\n* Ambiance désirée"
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+            c.return_value.ask.side_effect=[contaminated,contaminated]
+            with self.assertRaisesRegex(ValueError,"Manuscrit non publiable"):
+                a.write_script(self.s,60)
+            self.assertEqual(c.return_value.ask.call_count,2)
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+            c.return_value.ask.side_effect=[contaminated,story,"PASS"]
+            self.assertEqual(a.write_script(self.s,60),story)
+            self.assertEqual(c.return_value.ask.call_count,3)
+
     def test_annotation_failure_persists_diagnostic_and_never_renders(self):
         from app import db
         from app.providers.llm import Rules

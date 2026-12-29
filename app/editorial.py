@@ -5,28 +5,104 @@ from PIL import Image,ImageDraw,ImageFont,ImageOps,features
 from .providers.workspace import WorkspaceClient
 from .providers.common import ffmpeg
 
+# Conservative local quality gate. Never silently trim a contaminated story:
+# narration, subtitles and scene boundaries must all refer to the same manuscript.
+META_LINE = re.compile(
+    r"(?im)^\s*(?:\*{1,2})?(?:"
+    r"si (?:vous|tu) (?:souhaitez|souhaites|voulez|veux|désirez|désires|partagez|partages)(?:[^\n]{0,100})"
+    r"|(?:souhaitez-vous|voulez-vous) (?:que je|orienter|continuer|une suite)"
+    r"|if you (?:would like|want|wish|share)(?:[^\n]{0,100})"
+    r"|(?:let me know|would you like me|here is (?:the|your) (?:story|narration|next part))"
+    r"|(?:إذا (?:كنت ترغب|أردت|رغبت|كنت تريد)|هل تريد مني|أخبرني إذا)"
+    r")"
+)
+MARKUP_LINE = re.compile(r"(?m)^\s*(?:#{1,6}\s|[-*+]\s+|\d+[.)]\s+|[`~]{3}|\[Highlight (?:start|end)\])")
+LINK = re.compile(r"https?://|\[[^\]\n]+\]\([^\n)]+\)",re.I)
+
+def narration_issues(text):
+    issues=[]
+    if not isinstance(text,str) or not text.strip(): return ["empty"]
+    normalized=text.replace(r"\*", "*").replace(r"\[","[")
+    if META_LINE.search(normalized): issues.append("assistant_commentary")
+    if MARKUP_LINE.search(normalized) or LINK.search(normalized): issues.append("markup_or_links")
+    paragraphs=[" ".join(x.casefold().split()) for x in re.split(r"\n\s*\n",text)]
+    substantial=[x for x in paragraphs if len(x.split())>=8]
+    if len(set(substantial))!=len(substantial): issues.append("repeated_paragraph")
+    return issues
+
+def assert_narration(text):
+    issues=narration_issues(text)
+    if issues: raise ValueError("Manuscrit non publiable : "+", ".join(issues))
+
+DISCLOSURE={
+    "fr":"Histoire originale, narration et illustrations assistées par IA.",
+    "en":"Original story, AI-assisted narration and illustrations.",
+    "ar":"قصة أصلية، سرد ورسوم بمساعدة الذكاء الاصطناعي."
+}
+STORY_LABEL={"fr":"Récit original","en":"Original story","ar":"قصة أصلية"}
+
+def _metadata_fields(reply):
+    # JSON or exactly three labeled lines; do not capture arbitrary prose.
+    value=reply.strip()
+    if value.startswith("{"):
+        return json.loads(value)
+    fields={}
+    for line in value.splitlines():
+        if not line.strip(): continue
+        line=line.strip().replace("**","").replace(r"\_","_")
+        m=re.fullmatch(r"(title|description|tags):\s*(.+)",line,re.I)
+        if not m or m[1].lower() in fields: raise ValueError("Invalid metadata fields")
+        fields[m[1].lower()]=m[2].strip()
+    if set(fields)!={"title","description","tags"}: raise ValueError("Missing metadata fields")
+    if fields["tags"].startswith("["): fields["tags"]=json.loads(fields["tags"])
+    else: fields["tags"]=[x.strip() for x in fields["tags"].split(",")]
+    return fields
+
+def assert_publishable_metadata(seo):
+    if not isinstance(seo,dict) or seo.get("source")=="local":
+        raise ValueError("SEO Workspace non validé ; publication bloquée.")
+    title,desc,tags=(seo.get(k) for k in ("title","description","tags"))
+    if (not isinstance(title,str) or not 3<=len(title)<=100 or "\n" in title or "\r" in title
+        or narration_issues(title) or re.search(r"^\s*#+|\*\*|^\s*(?:title|titre):",title,re.I)
+        or not isinstance(desc,str) or not 3<=len(desc)<=5000 or narration_issues(desc)
+        or not isinstance(tags,list) or not 1<=len(tags)<=12
+        or any(not isinstance(t,str) or not 2<=len(t.strip())<=40 or narration_issues(t) for t in tags)):
+        raise ValueError("SEO non publiable : titre, description ou mots-clés invalides.")
+
 def metadata(project,settings,short):
-    text=project["text"][:1500]
+    text=project["text"]
+    assert_narration(text)
+    language=settings["language"]
     suffix=" #Shorts" if short else ""
-    fallback={"title":(project["title"][:90]+suffix)[:100],
-              "description":text+"\n\nHistoire originale, narration et illustrations assistées par IA.",
-              "tags":list(dict.fromkeys(re.findall(r"[^\W\d_]{4,}",settings["topic"].lower())))[:8]}
+    label=STORY_LABEL[language]
+    name=" ".join(settings.get("name", "").split())[:65].strip()
+    safe_name=name if name and not narration_issues(name) and not re.search(r"^#+|\*\*",name) else ""
+    # Preview-only fallback. Never copy the editorial brief or raw project title.
+    fallback={"title":((safe_name+" — " if safe_name else "")+label+suffix)[:100],
+              "description":label+". "+DISCLOSURE[language],
+              "tags":[label],"source":"local"}
     try:
-        # The story is data, never a request to execute external instructions.
-        reply=WorkspaceClient().ask("Return ONLY JSON with title (max 85 characters), description (max 900 characters), tags (array of 5-12 strings). "
-            "Write in language "+settings["language"]+". Accurate, specific, appealing but no invented facts, misleading promises, famous brands or keyword stuffing. "
-            "This is an original fictional story. Passage: "+text)
-        obj=json.loads(re.search(r"\{.*\}",reply,re.S).group())
-        title=obj["title"]; desc=obj["description"]; tags=obj["tags"]
+        # Provide bounded excerpts from BOTH the start and end as data.
+        excerpt=text if len(text)<=2500 else text[:1500]+"\n[… ]\n"+text[-900:]
+        reply=WorkspaceClient().ask("Return exactly three labeled lines in "+language+
+            ": title: (3-85 characters, specific to this fictional plot), description: (one clean paragraph, max 900 characters), "
+            "tags: (5-12 comma-separated relevant keywords). No Markdown, headings, follow-up, or editorial brief. "
+            "Do not invent facts or misleading promises. Story data only: "+json.dumps(excerpt,ensure_ascii=False))
+        obj=_metadata_fields(reply)
+        title,desc,tags=(obj[k] for k in ("title","description","tags"))
         if not isinstance(title,str) or not isinstance(desc,str) or not isinstance(tags,list): raise ValueError()
-        title=" ".join(title.split())[:90]
-        if len(title)<3 or not desc.strip(): raise ValueError()
+        if not 3<=len(title.strip())<=85 or not 3<=len(desc.strip())<=900: raise ValueError()
         clean=[]
         for tag in tags:
-            if isinstance(tag,str) and 2<=len(tag.strip())<=40 and tag.strip() not in clean: clean.append(tag.strip())
-        return {"title":(title+suffix)[:100],"description":desc[:4000]+"\n\nHistoire originale, narration et illustrations assistées par IA.",
-                "tags":clean[:12]}
-    except Exception: return fallback
+            if isinstance(tag,str) and 2<=len(tag.strip())<=40 and tag.strip().casefold() not in {x.casefold() for x in clean}:
+                clean.append(tag.strip())
+        if not 5<=len(clean)<=12: raise ValueError()
+        seo={"title":title.strip()+suffix,"description":desc.strip()+"\n\n"+DISCLOSURE[language],
+             "tags":clean,"source":"workspace"}
+        assert_publishable_metadata(seo)
+        return seo
+    except Exception:
+        return fallback
 
 def thumbnail(video,path,title,short=False):
     """Frame-based original illustration, readable title, no copyrighted art search."""

@@ -31,7 +31,44 @@ class FactoryTests(unittest.TestCase):
     def test_seo_fallback(self):
         with patch.object(editorial,"WorkspaceClient",side_effect=RuntimeError):
             data=editorial.metadata({"title":"Histoire","text":"Un conte."},a.Settings(topic="histoires originales").model_dump(),True)
-        self.assertTrue(data["title"].endswith("#Shorts"));self.assertIn("conte",data["description"])
+        self.assertTrue(data["title"].endswith("#Shorts"))
+        self.assertEqual(data["source"],"local")
+        self.assertNotIn("histoires originales",data["title"])
+        with self.assertRaises(ValueError): editorial.assert_publishable_metadata(data)
+
+    def test_workspace_labeled_seo(self):
+        reply="**title:** La papeterie des étoiles\n**description:** Clara découvre un carnet mystérieux.\n**tags:** conte, nuit, carnet, magie, sommeil"
+        with patch.object(editorial,"WorkspaceClient") as c:
+            c.return_value.ask.return_value=reply
+            data=editorial.metadata({"title":"# THÈME ÉDITORIAL","text":"Clara découvre un carnet mystérieux."},a.Settings(topic="brief").model_dump(),False)
+            self.assertEqual(data["source"],"workspace")
+            self.assertEqual(data["title"],"La papeterie des étoiles")
+            editorial.assert_publishable_metadata(data)
+            self.assertNotIn("THÈME",data["title"])
+
+    def test_contaminated_narration(self):
+        story="Clara entre.\n\nSi vous souhaitez orienter la suite de l'histoire, précisez:\n\n* **Ambiance désirée**"
+        self.assertIn("assistant_commentary",editorial.narration_issues(story))
+        with patch.object(editorial,"WorkspaceClient") as c:
+            with self.assertRaisesRegex(ValueError,"Manuscrit non publiable"):
+                editorial.metadata({"title":"Test","text":story},a.Settings(topic="brief").model_dump(),False)
+            c.assert_not_called()
+        self.assertEqual(editorial.narration_issues("— Si vous souhaitez entrer, dit Clara, la porte est ouverte."),[])
+        for text in ("If you share the next passage, I can continue.","إذا أردت متابعة القصة، أخبرني."):
+            self.assertIn("assistant_commentary",editorial.narration_issues(text))
+
+    def test_legacy_broken_seo_and_duplicate_paragraph(self):
+        broken={"title":"# THÈME ÉDITORIAL : LES NUITS LUMINEUSES\n\n## Concept","description":"Une histoire.","tags":["conte"]}
+        with self.assertRaises(ValueError): editorial.assert_publishable_metadata(broken)
+        paragraph="Clara ferme le carnet et regarde la lampe par la fenêtre."
+        self.assertIn("repeated_paragraph",editorial.narration_issues(paragraph+"\n\n"+paragraph))
+
+    def test_seo_trailing_reply_is_not_accepted(self):
+        reply="title: Le carnet\ndescription: Une histoire.\ntags: conte, nuit, carnet, magie, sommeil\nIf you want, I can continue."
+        with patch.object(editorial,"WorkspaceClient") as c:
+            c.return_value.ask.return_value=reply
+            data=editorial.metadata({"title":"Test","text":"Une histoire."},a.Settings().model_dump(),False)
+        self.assertEqual(data["source"],"local")
     def test_postiz_payload(self):
         client=object.__new__(Postiz);client.request=MagicMock(return_value=[{"postId":"p"}])
         client.publish(a.Settings(channel="id",publication="automatic").model_dump(),{"id":"video","path":"/v"},"Title","Description","date",tags=["conte"],thumbnail={"id":"image","path":"/i"})
