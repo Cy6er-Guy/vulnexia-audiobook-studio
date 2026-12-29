@@ -34,6 +34,7 @@ function render(d){
    head.append(node('strong',r.seo?.title||kinds[r.kind]||r.kind),node('span',statuses[r.state]||r.state,'pill '+(['review','failed','uncertain'].includes(r.state)?'warn':['validated','scheduled','draft'].includes(r.state)?'good':'')));
    info.append(head,node('p',new Date(r.date).toLocaleString('fr-FR')+' · '+(kinds[r.kind]||r.kind)+(r.preview?' · Test local':'')));
    if(r.error)info.append(node('p',r.error));
+   if(r.script_progress){const p=r.script_progress;const stage={writing:'Rédaction',review:'Validation éditoriale',complete:'Manuscrit terminé'}[p.stage]||p.stage;info.append(node('p',stage+' : '+p.part+'/'+p.total+(p.attempt?' · tentative '+p.attempt:'')+(p.code?' · '+p.code:'')));}
    if(r.annotation_report){const a=r.annotation_report;const detail=node('details');detail.append(node('summary','Annotations Workspace : '+a.validated+'/'+a.total+' · '+a.requests+' requête(s)'));for(const x of a.reasons||[])detail.append(node('p',x.count+' × '+x.label+' ('+x.code+')'));if(a.reasons?.length)detail.open=true;info.append(detail);}
    else if(r.state==='generating'&&r.annotation_progress?.total)info.append(node('p','Annotations : '+r.annotation_progress.done+'/'+r.annotation_progress.total+' scènes traitées.'));
    if(r.report)info.append(node('p',Math.round(r.report.duration)+' s · '+r.report.width+'×'+r.report.height+' · '+r.report.lufs+' LUFS'));

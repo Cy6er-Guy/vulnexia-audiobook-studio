@@ -52,6 +52,43 @@ class AutopilotTests(unittest.TestCase):
             c.return_value.ask.return_value="too short"
             with self.assertRaises(ValueError): a.write_script(self.s,60)
 
+    def test_manuscript_retries_confirmed_engine_failure_then_reviews(self):
+        story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        steps=[]
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep") as sleep, patch.dict(a.os.environ,{"WORKSPACE_ATTEMPTS":"3","WORKSPACE_MIN_INTERVAL":"5"}):
+            c.return_value.ask.side_effect=[a.WorkspaceError("workspace_engine"),story,"**PASS**"]
+            self.assertEqual(a.write_script(self.s,60,steps.append),story)
+            self.assertEqual(c.return_value.ask.call_count,3)
+            self.assertEqual(steps[1]["code"],"workspace_engine")
+            self.assertEqual(steps[-1]["stage"],"complete")
+            self.assertTrue(any(x.args[0]>=29 for x in sleep.call_args_list))
+            self.assertTrue(any(4<=x.args[0]<=5 for x in sleep.call_args_list))
+
+    def test_manuscript_review_failure_preserves_stage(self):
+        story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        steps=[]
+        with patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"),patch.dict(a.os.environ,{"WORKSPACE_ATTEMPTS":"3","WORKSPACE_MIN_INTERVAL":"5"}):
+            c.return_value.ask.side_effect=[story,a.WorkspaceError("workspace_engine"),a.WorkspaceError("workspace_engine")]
+            with self.assertRaisesRegex(ValueError,"review 1/1 : workspace_engine"):
+                a.write_script(self.s,60,steps.append)
+            self.assertEqual(c.return_value.ask.call_count,3)
+            self.assertEqual(steps[-1]["stage"],"review")
+
+    def test_manuscript_does_not_retry_auth_busy_or_ambiguous_transport(self):
+        for code in ("workspace_auth","workspace_busy","workspace_transport","workspace_config"):
+            with self.subTest(code=code),patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"),patch.dict(a.os.environ,{"WORKSPACE_ATTEMPTS":"3"}):
+                c.return_value.ask.side_effect=a.WorkspaceError(code)
+                with self.assertRaisesRegex(ValueError,code): a.write_script(self.s,60)
+                self.assertEqual(c.return_value.ask.call_count,1)
+
+    def test_editorial_validation_stays_fail_closed(self):
+        self.assertEqual(a.editorial_verdict(r"\[Highlight start\] PASS \[Highlight end\]"),"PASS")
+        story=" ".join(["Un château mystérieux abritait une ancienne horloge."]*15)
+        for verdict in ("FAIL","PASS but needs revision","**FAIL**","PASS\nFAIL"):
+            with self.subTest(verdict=verdict),patch.object(a,"WorkspaceClient") as c,patch.object(a.time,"sleep"):
+                c.return_value.ask.side_effect=[story,verdict]
+                with self.assertRaisesRegex(ValueError,"Validation éditoriale"): a.write_script(self.s,60)
+
     def test_annotation_failure_persists_diagnostic_and_never_renders(self):
         from app import db
         from app.providers.llm import Rules

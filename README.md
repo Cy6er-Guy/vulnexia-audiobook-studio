@@ -844,3 +844,15 @@ Le Studio extrait une image de la vidéo validée, compose une miniature JPEG av
 Les tendances publiques sont facultatives : configurer `YOUTUBE_DATA_API_KEY` (YouTube Data API v3) dans .env pour afficher les listes de vidéos populaires par région. Aucun scraping et aucune copie des vidéos ou de leurs titres. Ce tableau informe l'utilisateur ; l'adaptation automatique repose sur les performances de sa propre chaîne. Aucune garantie de monétisation.
 
 Tests : `python -m unittest discover -s tests -p 'test_*.py'`. La recette réelle Postiz/YouTube nécessite une chaîne et un OAuth configurés ; les tests locaux ne publient rien.
+
+
+### Diagnostic du manuscrit Autopilot
+
+Si un cycle est « À vérifier » avec `WorkspaceError: workspace_engine` et aucun projet, l'écriture ou la validation éditoriale a échoué avant l'analyse des scènes. Un `Job OK` RQ ne garantit pas une vidéo validée. Depuis la racine du Studio, en l'absence de production en cours :
+
+```bash
+docker compose exec -T worker python -u scripts/check_workspace_ai.py --manuscript
+docker compose logs --tail=100 worker | grep 'Autopilot manuscript'
+```
+
+Ce test synthétique de rédaction et de validation ne lance ni rendu ni envoi Postiz. Les logs et l'historique distinguent `writing`, `review` et `complete`. Le moteur respecte `WORKSPACE_MIN_INTERVAL` entre appels, et `WORKSPACE_ATTEMPTS` est plafonné à deux pour le manuscrit, avec au moins 30 secondes avant l'unique nouvelle tentative d'une erreur moteur confirmée (ou réponse incomplète). Les erreurs d'authentification, de configuration, de limitation et de transport ambigu arrêtent le traitement. Aucun échec éditorial n'est transformé en succès. Le test ne garantit pas la disponibilité permanente de Google AI. Désactiver les cycles récurrents avant de vérifier et clôturer les anciens incidents, puis lancer un nouveau test local.

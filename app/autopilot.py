@@ -14,7 +14,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import Literal
 from . import db, config, queueing
-from .providers.workspace import WorkspaceClient
+from .providers.workspace import WorkspaceClient, WorkspaceError
 from .providers.common import run, ffmpeg
 from .postiz import Postiz
 
@@ -194,23 +194,66 @@ def collect_metrics(limit=4):
         except Exception:
             update(r["id"],metrics_checked=now,metrics_status="unavailable")
 
-def write_script(s,seconds):
+def editorial_verdict(reply):
+    """Only accept a standalone decision, including harmless Markdown wrappers."""
+    value=reply.strip().replace(r"\[Highlight start\]", "").replace(r"\[Highlight end\]", "")
+    value=value.replace("[Highlight start]", "").replace("[Highlight end]", "").strip()
+    return value.strip("*_` ").upper()
+
+
+def write_script(s,seconds,progress=None):
     client=WorkspaceClient()
     target=max(35,round(seconds*125/60))
     count=max(1,(target+249)//250)
     parts=[]
+    last_end=None
+    interval=max(0,min(60,float(os.getenv("WORKSPACE_MIN_INTERVAL","5"))))
+    attempts=max(1,min(2,int(os.getenv("WORKSPACE_ATTEMPTS","2"))))
+
+    def notify(stage,part,attempt,code=None):
+        info={"stage":stage,"part":part,"total":count,"attempt":attempt,"code":code}
+        if progress: progress(info)
+        log.info("Autopilot manuscript stage=%s part=%s/%s attempt=%s code=%s",
+                 stage,part,count,attempt,code or "request")
+
+    def ask(prompt,stage,part):
+        nonlocal last_end
+        for attempt in range(1,attempts+1):
+            if last_end is not None:
+                delay=(max(30,interval) if attempt>1 else interval)-(time.monotonic()-last_end)
+                if delay>0: time.sleep(delay)
+            notify(stage,part,attempt)
+            try:
+                return client.ask(prompt).strip()
+            except WorkspaceError as exc:
+                notify(stage,part,attempt,exc.code)
+                # A confirmed engine failure can be transient. Never replay an
+                # ambiguous transport, auth, busy/rate-limit or configuration error.
+                if exc.code not in {"workspace_engine","workspace_engine_timeout","incomplete"} or attempt==attempts:
+                    raise ValueError(f"Manuscrit {stage} {part}/{count} : {exc.code}") from None
+            finally:
+                last_end=time.monotonic()
+
+    language={"fr":"French","en":"English","ar":"Arabic"}[s["language"]]
     for i in range(count):
-        prompt=(f"Write an original fictional audiobook, language {s['language']}, theme: {s['topic']}. "
+        prompt=(f"Write an original fictional audiobook in {language}, theme: {s['topic']}. "
                 f"Part {i+1}/{count}, about {round(target/count)} words. Return only narration and dialogue, "
                 "no headings, Markdown, instructions, links, citations, or existing copyrighted text. "
                 "Maintain narrative continuity; finish the story in the last part. Previous ending: "+(" ".join(parts)[-500:]))
-        reply=client.ask(prompt).strip()
-        if len(reply.split())<max(15,target/count*.55) or len(reply)>3450: raise ValueError("Manuscrit incomplet")
+        reply=ask(prompt,"writing",i+1)
+        if len(reply.split())<max(15,target/count*.55) or len(reply)>3450:
+            notify("writing",i+1,0,"incomplete_manuscript")
+            raise ValueError("Manuscrit incomplet")
         if reply in parts: raise ValueError("Manuscrit répétitif")
-        verdict=client.ask("Review this fictional narration for coherence, suitability for the chosen audience, "
-                          "originality and absence of harmful or private material. Reply exactly PASS or FAIL. Text:\n"+reply[:3450])
-        if verdict.strip().upper()!="PASS": raise ValueError("Validation éditoriale IA non concluante")
+        verdict=ask("Review this fictional narration for coherence, suitability for the chosen audience, "
+                    "originality and absence of harmful or private material. Reply exactly PASS or FAIL. Text:\n"+reply[:3450],
+                    "review",i+1)
+        if editorial_verdict(verdict)!="PASS":
+            notify("review",i+1,0,"editorial_rejected")
+            raise ValueError("Validation éditoriale IA non concluante")
         parts.append(reply)
+    if interval: time.sleep(interval)
+    notify("complete",count,0)
     return "\n\n".join(parts)
 
 def probe(path):
@@ -302,7 +345,7 @@ def execute(ident):
             if not candidates: raise ValueError("Aucune scène entière compatible avec un Short")
             start,end=min(candidates,key=lambda x:abs(x[1]-x[0]-target))
         else:
-            text=write_script(s,target)
+            text=write_script(s,target,lambda info:update(ident,script_progress=info))
             digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
             if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
             p=db.create(f"{s['topic'][:75]} — {r['date'][:10]} ({r['kind']})",s["language"],text)
