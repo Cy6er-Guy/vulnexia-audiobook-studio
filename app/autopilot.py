@@ -419,9 +419,9 @@ def editorial_verdict(reply):
     return value.strip("*_` ").upper()
 
 
-def write_script(s,seconds,progress=None):
+def write_script(s,seconds,progress=None,*,word_target=None):
     client=WorkspaceClient()
-    target=max(18,round(seconds*110/60))
+    target=max(18,round(seconds*110/60) if word_target is None else int(word_target))
     count=max(1,(target+249)//250)
     parts=[]
     last_end=None
@@ -456,7 +456,7 @@ def write_script(s,seconds,progress=None):
     for i in range(count):
         from .providers.llm import split_text
         aim=round(target/count)
-        low=max(12,math.floor(aim*.75)); high=math.ceil(aim*1.12)
+        low=max(12,math.floor(aim*(.88 if word_target is not None else .75))); high=math.ceil(aim*1.12)
         max_scenes=max(1,math.ceil(aim/40))
         prompt=(f"Write an original fictional audiobook in {language}, private editorial guidance (never quote it, its headings or labels): {s['topic']}. "
                 f"Part {i+1}/{count}. Strict length: {low}-{high} words (aim {aim}); at most {max_scenes} compact narrative paragraphs. "
@@ -511,6 +511,17 @@ def duration_bounds(target,short):
     return max(0,target-tolerance),min(target+tolerance,60.5) if short else target+tolerance
 
 
+class NarrationDurationError(ValueError):
+    def __init__(self,report):
+        self.report=report
+        super().__init__(f"Narration hors tolérance avant rendu : {report['raw_seconds']:.1f}s (cible {report['target_seconds']}s) ; manuscrit à ajuster")
+
+def calibrated_words(words,raw,target):
+    # Correct using the measured speech rate, with explicit resource bounds.
+    # Limit the next manuscript to 45–300 words/min, and growth to 2.5x.
+    estimate=round(words*max(.4,min(2.5,target/max(.001,raw))))
+    return max(18,round(target*45/60),min(round(target*300/60),estimate))
+
 def fit_narration_audio(entries,target,short,cache):
     """Fit actual speech audio, with pitch-preserving bounded tempo and synced cues.
     Entries are (scene, original WAV, cues). Never modify original audio or text.
@@ -529,8 +540,10 @@ def fit_narration_audio(entries,target,short,cache):
     low,high=duration_bounds(target,short)
     if short: high=min(high,60)
     predict=raw/speed+len(entries)/config.FPS
+    report={"target_seconds":target,"raw_seconds":round(raw,3),"planned_seconds":round(predict,3),
+            "tempo":round(speed,5),"scenes":len(entries)}
     if predict<low or predict>high:
-        raise ValueError(f"Narration hors tolérance avant rendu : {raw:.1f}s (cible {target}s) ; manuscrit à ajuster")
+        raise NarrationDurationError(dict(report,status="rejected"))
     fitted=[]
     for (scene,path,cues),original in zip(entries,sizes):
         if speed==1:
@@ -548,10 +561,10 @@ def fit_narration_audio(entries,target,short,cache):
         ratio=measured/original
         fitted.append((scene,out,[dict(c,start=c["start"]*ratio,end=c["end"]*ratio) for c in cues]))
     actual=sum(math.ceil(duration(row[1])*config.FPS)/config.FPS for row in fitted)
+    report["planned_seconds"]=round(actual,3)
     if actual<low or actual>high:
-        raise ValueError(f"Narration hors tolérance avant rendu : {actual:.1f}s (cible {target}s)")
-    return fitted,{"target_seconds":target,"raw_seconds":round(raw,3),"planned_seconds":round(actual,3),
-                   "tempo":round(speed,5),"scenes":len(entries)}
+        raise NarrationDurationError(dict(report,status="rejected"))
+    return fitted,dict(report,status="accepted")
 
 
 def validate(path,target,short):
@@ -568,7 +581,6 @@ def validate(path,target,short):
     run(["ffmpeg","-v","error","-xerror","-nostdin","-i",path,"-f","null","-"],timeout=config.JOB_TIMEOUT)
     result=run(["ffmpeg","-hide_banner","-nostdin","-i",path,"-af","loudnorm=print_format=json","-vn","-f","null","-"],timeout=config.JOB_TIMEOUT)
     loudness=float(json.loads(re.findall(r"\{[^{}]+\}",result.stderr.decode())[-1])["input_i"])
-    import math
     if not math.isfinite(loudness) or abs(loudness-float(os.getenv("LOUDNESS_LUFS","-16")))>5:
         raise ValueError("Niveau sonore hors tolérance")
     return {"duration":seconds,"width":v["width"],"height":v["height"],"lufs":loudness,"fps":float(config.FPS),"decode":"ok"}
@@ -581,7 +593,7 @@ def annotation_report(annotated,mode):
         "requests":sum(x.get("annotation_attempts",0) for x in annotated),
         "reasons":[{"code":code,"count":count,"label":GOOGLE_ERRORS.get(code,"Provider Workspace requis")} for code,count in reasons.items()]}
 
-def annotate_project(ident, project, settings, resume_token=None):
+def annotate_project(ident, project, settings, resume_token=None, *, job_token=None):
     """Checkpoint each scene before the next request, including the pending scene layout."""
     from .providers.llm import scenes, google_mode, split_text, Rules
     pid=project["id"]; mode=google_mode()
@@ -597,7 +609,7 @@ def annotate_project(ident, project, settings, resume_token=None):
             p=json.loads(c.execute("SELECT body FROM projects WHERE id=?",(pid,)).fetchone()[0])
             r=json.loads(c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()[0])
             p.update(scenes=partial,status="running",operation={"kind":"analyze","scene_id":None,"component":None},
-                     job_id=resume_token or ident,queued_at=time.time())
+                     job_id=job_token or resume_token or ident,queued_at=time.time())
             r["annotation_report"]=annotation_report(partial,mode)
             c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),pid))
             c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
@@ -648,6 +660,60 @@ def annotate_project(ident, project, settings, resume_token=None):
     return saved
 
 
+DURATION_REVISIONS=2
+
+def create_timed_project(ident,s,target,word_target=None,*,job_token=None):
+    text=write_script(s,target,lambda info:update(ident,script_progress=info),word_target=word_target)
+    assert_narration(text)
+    assert_no_brief_copy(text,s["topic"],minimum=8)
+    digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
+    if any(x.get("digest")==digest or any(y.get("digest")==digest for y in x.get("duration_attempts",[]))
+           for x in history(1000)):
+        raise ValueError("Manuscrit déjà généré")
+    p=db.create(STORY_LABEL[s["language"]],s["language"],text)
+    update(ident,project=p["id"],digest=digest,annotation_progress=None,annotation_report=None,
+           seo=None,resume_after=None)
+    return annotate_project(ident,p,s,job_token=job_token)
+
+def prepare_timed_narration(ident,p,s,target,short):
+    """Retry a measured mismatch only, before image/render/SEO or publication."""
+    from .providers.tts import make_audio
+    while True:
+        annotated=p["scenes"]
+        for scene in annotated:
+            prompt=scene["visual_prompt"].removeprefix(STYLES[s["style"]]+", ").removesuffix(", "+NO_IMAGE_TEXT)
+            assert_no_brief_copy(prompt,s["topic"])
+            if not scene["visual_prompt"].endswith(", "+NO_IMAGE_TEXT):
+                scene["visual_prompt"]+=", "+NO_IMAGE_TEXT
+        update(ident,state="rendering")
+        cache=db.root(p["id"])/"cache"
+        spoken=[]
+        for x in annotated:
+            audio,cues=make_audio(x,s["language"],cache)
+            spoken.append((x,audio,cues))
+        try:
+            fitted,timing=fit_narration_audio(spoken,target,short,cache)
+        except NarrationDurationError as exc:
+            words=len(p["text"].split())
+            next_words=calibrated_words(words,exc.report["raw_seconds"],target)
+            # Persist the measurement and count BEFORE asking Workspace.
+            current=update(ident,duration_report=dict(exc.report,words=words,next_words=next_words))
+            revisions=current.get("duration_revisions",0)
+            attempts=list(current.get("duration_attempts",[]))
+            attempts.append(dict(exc.report,project=p["id"],digest=current.get("digest"),words=words,next_words=next_words))
+            db.change(p["id"],lambda x:x.update(status="failed",error=str(exc)))
+            update(ident,duration_attempts=attempts[-(DURATION_REVISIONS+1):])
+            if revisions>=DURATION_REVISIONS:
+                raise
+            update(ident,state="generating",duration_revisions=revisions+1,
+                   script_progress={"stage":"duration_rewrite","part":revisions+1,"total":DURATION_REVISIONS,"attempt":0,"code":"manuscript_duration"})
+            log.info("Autopilot %s duration %.1fs target %ss words %s -> %s revision %s/%s",
+                     ident,exc.report["raw_seconds"],target,words,next_words,revisions+1,DURATION_REVISIONS)
+            p=create_timed_project(ident,s,target,next_words,job_token=current.get("resume_job"))
+            continue
+        update(ident,duration_report=dict(timing,words=len(p["text"].split())))
+        return p,annotated,fitted,cache
+
 def execute(ident,resume_token=None):
     from .providers.tts import make_audio
     from .providers.image import make_image
@@ -681,34 +747,13 @@ def execute(ident,resume_token=None):
                 if p.get("job_id")!=resume_token or p["status"]!="queued": raise ValueError("Réservation du projet perdue.")
                 p=annotate_project(ident,p,s,resume_token)
             else:
-                text=write_script(s,target,lambda info:update(ident,script_progress=info))
-                assert_narration(text)
-                assert_no_brief_copy(text,s["topic"],minimum=8)
-                digest=hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
-                if any(x.get("digest")==digest for x in history(1000)): raise ValueError("Manuscrit déjà généré")
-                p=db.create(STORY_LABEL[s["language"]],s["language"],text)
-                update(ident,project=p["id"],digest=digest)
-                p=annotate_project(ident,p,s)
+                p=create_timed_project(ident,s,target,max(18,round(target*150/60)))
             from .editorial import metadata
-            annotated=p["scenes"]
-            # The brief is only a writing constraint. Image backend receives scene prompts
-            # derived from narration, with a no-lettering instruction and no brief injection.
-            for scene in annotated:
-                prompt=scene["visual_prompt"].removeprefix(STYLES[s["style"]]+", ").removesuffix(", "+NO_IMAGE_TEXT)
-                assert_no_brief_copy(prompt,s["topic"])
-                if not scene["visual_prompt"].endswith(", "+NO_IMAGE_TEXT):
-                    scene["visual_prompt"]+=", "+NO_IMAGE_TEXT
-            update(ident,state="rendering")
-            folder=db.root(p["id"])/"output"; cache=db.root(p["id"])/"cache"
-            spoken=[]
-            for x in annotated:
-                audio,cues=make_audio(x,s["language"],cache)
-                spoken.append((x,audio,cues))
-            fitted,timing=fit_narration_audio(spoken,target,short,cache)
-            update(ident,duration_report=timing)
+            p,annotated,fitted,cache=prepare_timed_narration(ident,p,s,target,short)
+            folder=db.root(p["id"])/"output"
             # Resolve the story-specific title before FFmpeg writes container metadata.
             # A failed SEO request is recoverable with the 100%-annotated project.
-            seo=r.get("seo")
+            seo=r.get("seo") if r.get("project")==p["id"] else None
             if not seo or seo.get("source")!="workspace":
                 seo=metadata(p,s,short)
             assert_seo_isolated(seo,s["topic"])

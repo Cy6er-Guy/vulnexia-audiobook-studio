@@ -32,3 +32,15 @@ class DurationFitTests(unittest.TestCase):
             self.assertAlmostEqual(cues[0]["end"],duration(out),places=3)
             self.assertEqual(cues[0]["text"],"Test")
             self.assertGreater(report["tempo"],1)
+
+    def test_validate_checks_real_duration_and_loudness(self):
+        from unittest.mock import MagicMock
+        info={"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,
+                          "r_frame_rate":"30/1","avg_frame_rate":"30/1"},
+                         {"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"60"}}
+        with patch.object(a,"probe",return_value=info),patch.object(a,"run",return_value=MagicMock(stderr=b'{"input_i":"-16"}')):
+            self.assertEqual(a.validate(Path("test.mp4"),60,False)["duration"],60)
+
+    def test_calibration_from_user_observation(self):
+        self.assertEqual(a.calibrated_words(100,34.6,60),173)
+        self.assertEqual(a.calibrated_words(200,118.9,60),101)
