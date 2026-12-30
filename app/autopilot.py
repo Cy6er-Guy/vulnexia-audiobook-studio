@@ -45,6 +45,7 @@ class Settings(BaseModel):
     start_hour:int=Field(9,ge=0,le=23)
     timezone:str="Europe/Paris"
     publication:Literal["local","draft","automatic"]="local"
+    postiz_instance:Literal["primary","secondary"]="primary"
     channel:str=Field("",max_length=150)
     visibility:Literal["public","unlisted","private"]="unlisted"
     kids:Literal["yes","no"]="no"
@@ -124,14 +125,14 @@ def save(s,campaign="default"):
     if s.enabled and s.source_mode=="mixed" and not s.topic.strip(): raise ValueError("Indiquer un thème original.")
     if s.publication!="local":
         if not s.channel.strip() or not s.approved: raise ValueError("Choisir la chaîne et autoriser la transmission à Postiz.")
-        Postiz()
+        Postiz(s.postiz_instance)
     with db.connection() as c:
         tables(c)
         c.execute("BEGIN IMMEDIATE")
         if s.publication!="local":
             other=[("default",r[0]) for r in c.execute("SELECT body FROM auto_settings WHERE id=1")]
             other += list(c.execute("SELECT id,body FROM auto_campaigns"))
-            if any(k!=campaign and json.loads(b).get("channel")==s.channel and json.loads(b).get("publication")!="local" for k,b in other):
+            if any(k!=campaign and json.loads(b).get("channel")==s.channel and json.loads(b).get("postiz_instance","primary")==s.postiz_instance and json.loads(b).get("publication")!="local" for k,b in other):
                 raise ValueError("Cette intégration Postiz est déjà affectée à une chaîne.")
         if campaign=="default":
             c.execute("INSERT OR REPLACE INTO auto_settings VALUES (1,?)",(s.model_dump_json(),))
@@ -186,7 +187,7 @@ def weekly_plan(s,campaign,now=None):
     return result
 
 def format_for(s, rows):
-    successes=[r for r in rows if not r.get("preview") and r["state"] in {"validated","scheduled","draft"} and r["settings"]["format"]==s["format"] and r["settings"].get("channel")==s.get("channel")]
+    successes=[r for r in rows if not r.get("preview") and r["state"] in {"validated","scheduled","draft"} and r["settings"]["format"]==s["format"] and r["settings"].get("channel")==s.get("channel") and r["settings"].get("postiz_instance","primary")==s.get("postiz_instance","primary")]
     if s["format"]=="both":
         from .editorial import insight
         preferred=insight(successes)["recommendation"] if s.get("adaptive") else None
@@ -306,7 +307,7 @@ def draft_settings(campaign):
 def reserve_draft(ident,campaign="default"):
     """Reserve a single explicit private draft from a validated local run."""
     s=draft_settings(campaign)
-    Postiz()  # Validate configuration before reserving; no network call.
+    Postiz(s.get("postiz_instance","primary"))  # Validate configuration before reserving; no network call.
     token=uuid.uuid4().hex
     with db.connection() as c:
         tables(c); c.execute("BEGIN IMMEDIATE")
@@ -350,7 +351,7 @@ def execute_draft(ident,token):
         r["state"]="validating"
         c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
     campaign=r.get("campaign","default")
-    s=r["delivery_settings"]
+    s=Settings.model_validate(r["delivery_settings"]).model_dump()
     try:
         if draft_settings(campaign)!=s: raise ValueError("Configuration modifiée depuis la demande.")
         p=db.get(r["project"])
@@ -368,7 +369,7 @@ def execute_draft(ident,token):
         artifact=folder/r["artifact"]; thumb=folder/r["thumbnail"]
         if artifact.parent!=folder or thumb.parent!=folder or not artifact.is_file() or not thumb.is_file():
             raise ValueError("Fichiers indisponibles.")
-        client=Postiz()
+        client=Postiz(s["postiz_instance"])
         if not any(x.get("id")==s["channel"] and x.get("identifier")=="youtube" and not x.get("disabled") for x in client.integrations()):
             raise ValueError("Chaîne YouTube Postiz non disponible.")
         # Validate and upload immutable copies, not a file that a later render could replace.
@@ -475,14 +476,13 @@ def tick(now=None):
 
 def collect_metrics(limit=4):
     from .editorial import extract_metrics
-    if not os.getenv("POSTIZ_API_KEY"): return
     now=time.time()
     rows=[r for r in history(1000) if r["state"]=="scheduled" and r.get("post_id")
           and now-r.get("metrics_checked",0)>21600]
     rows.sort(key=lambda r:r.get("metrics_checked",0))
-    client=Postiz()
     for r in rows[:limit]:
         try:
+            client=Postiz((r.get("delivery_settings") or r["settings"]).get("postiz_instance","primary"))
             values=extract_metrics(client.analytics(r["post_id"]))
             if values: update(r["id"],metrics=values,metrics_checked=now,metrics_status="ok")
             else: update(r["id"],metrics_checked=now,metrics_status="unavailable")
@@ -912,7 +912,9 @@ def execute(ident,resume_token=None):
         if local_recovery(r) or s["publication"]=="local" or not current["enabled"] or current!=s:
             update(ident,state="validated"); return
         assert_seo_isolated(seo,s["topic"])
-        client=Postiz()
+        client=Postiz(s["postiz_instance"])
+        if not any(x.get("id")==s["channel"] and x.get("identifier")=="youtube" and not x.get("disabled") for x in client.integrations()):
+            raise ValueError("Chaîne YouTube indisponible sur cette instance Postiz.")
         update(ident,state="uploading")
         media=client.upload(artifact)
         cover=client.upload(thumb) if not short else None
