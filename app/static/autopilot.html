@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chaînes autonomes · VULNEXIA</title><link rel="stylesheet" href="/static/autopilot.css?v=2"><script src="/static/autopilot.js?v=7" defer></script></head>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chaînes autonomes · VULNEXIA</title><link rel="stylesheet" href="/static/autopilot.css?v=2"><script src="/static/autopilot.js?v=8" defer></script></head>
 <body>
 <aside class="sidebar">
   <a class="brand" href="/">◆ <span>VULNEXIA<small>AUDIOBOOK STUDIO</small></span></a>
@@ -21,7 +21,7 @@
 <div class="fields">
 <label>Nom de la chaîne<input name="name" required maxlength="80"></label>
 <label>Langue<select name="language"><option value="fr">Français</option><option value="en">English</option><option value="ar">العربية</option></select></label>
-<label class="wide">Thème des histoires originales (consigne interne, non publiée)<textarea name="topic" required maxlength="500" rows="3" placeholder="Ex. contes fantastiques, aventures et mystères fictifs…"></textarea></label>
+<label class="wide">Thème des histoires originales (consigne interne, non publiée)<textarea name="topic" maxlength="500" rows="3" placeholder="Ex. contes fantastiques, aventures et mystères fictifs…"></textarea></label>
 <fieldset class="wide"><legend>Style graphique</legend><div class="choice-grid">
 <label class="choice"><input type="radio" name="style" value="cinematic"><span class="style-sample cinematic"></span><strong>Cinématique</strong><small>Illustration contrastée</small></label>
 <label class="choice"><input type="radio" name="style" value="watercolor"><span class="style-sample watercolor"></span><strong>Aquarelle</strong><small>Couleurs douces</small></label>
@@ -36,7 +36,7 @@
 <label class="choice"><input type="radio" name="format" value="both"><span class="format-icon dual"></span><strong>Les deux</strong><small>Histoires indépendantes</small></label>
 <label class="choice"><input type="radio" name="format" value="derived"><span class="format-icon dual"></span><strong>Vidéo + extrait</strong><small>Short tiré de la vidéo</small></label>
 </div></fieldset>
-<div class="fields spacing"><label id="long-field">Durée classique (secondes)<input name="long_seconds" type="number" min="60" max="1800" required></label><label id="short-field">Durée Short (secondes)<input name="short_seconds" type="number" min="15" max="60" required></label><label>Publications par jour<input name="frequency" type="number" min="1" max="12" required></label><label>Heure de première publication<input name="start_hour" type="number" min="0" max="23" required></label><label>Fuseau horaire<input name="timezone" required></label><div><span class="field-label">Volume théorique</span><div class="estimate"><strong id="estimate">—</strong> publications / semaine</div></div></div>
+<div class="fields spacing"><label id="long-field">Durée classique (secondes)<input name="long_seconds" type="number" min="60" max="1800" required></label><label id="short-field">Durée Short (secondes)<input name="short_seconds" type="number" min="15" max="60" required></label><label>Publications par jour<input name="frequency" type="number" min="1" max="12" required></label><label>Heure de première publication<input name="start_hour" type="number" min="0" max="23" required></label><label>Planification<select name="lookahead_days"><option value="0">Au fil de la journée</option><option value="7">7 jours glissants à préparer en avance</option></select></label><label>Source des histoires<select name="source_mode"><option value="mixed">Histoires fournies en priorité, puis IA</option><option value="manual">Uniquement mes histoires</option></select></label><label>Fuseau horaire<input name="timezone" required></label><div><span class="field-label">Volume théorique</span><div class="estimate"><strong id="estimate">—</strong> publications / semaine</div></div></div>
 <label class="toggle"><input name="adaptive" type="checkbox"><div><strong>Adaptation automatique</strong><small>En mode « Les deux », privilégie le format observé le plus performant après suffisamment de données. Ne modifie jamais la fréquence ni la visibilité.</small></div></label>
 </section>
 <section class="panel"><div class="panel-title"><div><h2>Publication et contrôles</h2><p>Le mode local ne transmet aucune publication. Une vidéo validée peut être envoyée manuellement en brouillon privé avec les cycles en pause.</p></div><span class="pill">Postiz</span></div>
@@ -48,6 +48,9 @@
 <label class="toggle"><input name="enabled" type="checkbox"><div><strong>Activer les cycles récurrents</strong><small>Les incidents bloquent la chaîne jusqu'à vérification.</small></div></label>
 <div class="actions bottom-actions"><button class="primary" type="submit">Enregistrer la chaîne</button><button type="button" id="preview">Lancer un test local</button></div>
 </section></form>
+<section class="panel" id="weekly"><div class="panel-title"><div><h2>Calendrier des 7 prochains jours</h2><p>Les créneaux futurs sont préparés un par un selon les paramètres enregistrés.</p></div></div><div id="week-plan" class="runs"></div></section>
+<section class="panel" id="stories"><div class="panel-title"><div><h2>Mes histoires à programmer</h2><p>Le sujet reste interne ; le texte fourni est narré sans réécriture. La durée suit la narration, dans les limites du format.</p></div></div>
+<form id="story-form"><div class="fields"><label class="wide">Sujet<input name="subject" required maxlength="200"></label><label class="wide">Texte brut<textarea name="text" required minlength="20" maxlength="50000" rows="8"></textarea></label></div><div class="actions"><button type="submit" class="primary">Ajouter à la file</button></div></form><div id="story-list" class="runs"></div></section>
 <section id="performance" class="panel"><div class="panel-title"><div><h2>Performances & stratégie</h2><p>Statistiques des publications mesurées via Postiz, par chaîne.</p></div></div>
 <div class="performance-grid"><div><h3>Vues par jour (médiane)</h3><div id="chart" class="chart"></div><p id="recommendation" class="muted"></p></div><div><h3>Tendances publiques YouTube</h3><div class="input-group"><select id="region" aria-label="Région"><option>FR</option><option>US</option><option>GB</option><option>DE</option><option>SA</option></select><button id="trends" type="button">Consulter</button></div><div id="trendlist" class="muted">Données disponibles avec une clé YouTube Data API facultative.</div></div></div></section>
 <section class="panel" id="history"><div class="panel-title"><div><h2>Historique de production</h2><p>Contrôlez les vidéos, les miniatures, les métadonnées et les incidents.</p></div></div><div id="runs" class="runs"></div></section>

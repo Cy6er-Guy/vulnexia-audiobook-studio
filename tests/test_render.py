@@ -43,7 +43,7 @@ class Render(unittest.TestCase):
             self.assertIn("She smiled", (folder/"output/subtitles.srt").read_text())
             report=json.loads((folder/"output/metadata.json").read_text())["audio_mix"]
             self.assertTrue(report["ambience_mixed"]);self.assertEqual(len(report["scenes"]),3)
-            self.assertTrue(all(-16<x["relative_db"]<-8 for x in report["scenes"]))
+            self.assertTrue(all(-25<x["relative_db"]<=-18.4 for x in report["scenes"]))
             print("Media OK:",v["width"],v["height"],v["r_frame_rate"],a["codec_name"],len(info["chapters"]),"chapters")
     def test_explicit_concat_durations_do_not_accumulate_rounding(self):
         manifest=concat_manifest([(Path("test.mp4"),31)]*1000,30)

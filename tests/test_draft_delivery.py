@@ -54,6 +54,17 @@ class DraftDelivery(unittest.TestCase):
         self.validate.assert_called_once()
         with self.assertRaises(ValueError): a.reserve_draft(self.ident)
 
+    def test_legacy_footer_removed_without_rerender(self):
+        from app.editorial import LEGACY_SEO_SUFFIX
+        seo=dict(self.row()["seo"])
+        seo["description"]+="\n\n"+LEGACY_SEO_SUFFIX["fr"]
+        a.update(self.ident,seo=seo)
+        r=a.reserve_draft(self.ident)
+        self.assertEqual(r["seo"]["description"],"Une histoire")
+        a.execute_draft(self.ident,r["delivery_job"])
+        self.assertEqual(self.row()["state"],"draft")
+        self.assertEqual(self.client.return_value.publish.call_args.args[3],"Une histoire")
+
     def test_existing_contaminated_manuscript_cannot_be_promoted(self):
         db.change(self.row()["project"],lambda p:p.update(text="Une histoire.\n\nSi vous souhaitez orienter la suite, précisez :"))
         with self.assertRaisesRegex(ValueError,"Manuscrit non publiable"):

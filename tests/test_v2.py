@@ -64,7 +64,7 @@ class V2(unittest.TestCase):
             ss,w=scenes("Bonjour.");self.assertEqual(ss[0]["annotation_provider"],"rules");mock.assert_not_called()
         with self.assertRaises(ValueError): extract_annotation('partial {"speaker": "Layla"}')
         with patch.dict(os.environ,{"LLM_PROVIDER":"google_ai"}),patch.object(voices,"installed",return_value=[]),patch("app.providers.llm.run_google",return_value=json.dumps(dict(payload,intensity=4,pace=0,ambience_volume=2))):
-            ss,w=scenes("Bonjour.");self.assertFalse(w);self.assertEqual((ss[0]["intensity"],ss[0]["pace"],ss[0]["voice"],ss[0]["ambience_volume"]),(1,.8,None,.5))
+            ss,w=scenes("Bonjour.");self.assertFalse(w);self.assertEqual((ss[0]["intensity"],ss[0]["pace"],ss[0]["voice"],ss[0]["ambience_volume"]),(1,.8,None,.12))
     def test_retry_local_annotations(self):
         from app import tasks
         with tempfile.TemporaryDirectory() as d,patch.object(config,"DATA",Path(d)),patch.dict(os.environ,{"LLM_PROVIDER":"rules"}):

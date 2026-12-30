@@ -46,6 +46,8 @@ class Postiz:
         return {"id":result["id"], "path":result["path"]}
 
     def publish(self, settings, media, title, description, date, tags=None, thumbnail=None):
+        from .editorial import assert_no_production_mentions
+        assert_no_production_mentions(title,description,*(tags or []))
         payload = {"type":"draft" if settings["publication"]=="draft" else "schedule",
                    "date":date,"shortLink":False,"tags":[],
                    "posts":[{"integration":{"id":settings["channel"]},

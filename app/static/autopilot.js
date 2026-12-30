@@ -13,6 +13,7 @@ function fields(s){for(const [k,v] of Object.entries(s)){const el=form.elements[
 function updateFields(){
  const f=form.elements.format.value;
  $('#long-field').hidden=f==='short';$('#short-field').hidden=f==='long';
+ form.elements.topic.required=form.elements.source_mode.value==='mixed';
  $('#estimate').textContent=number(Number(form.elements.frequency.value)*7);
 }
 function link(text,url){const a=node('a',text,'button');a.href=url;return a;}
@@ -27,6 +28,13 @@ function render(d){
  const stats=d.insights.formats,chart=$('#chart');chart.replaceChildren();const max=Math.max(1,...Object.values(stats).map(x=>x.views_per_day||0));
  for(const [k,s] of Object.entries(stats)){const row=node('div',undefined,'bar-row');row.append(node('span',k==='long'?'Classique':'Shorts'));const track=node('div',undefined,'track'),fill=node('span');fill.style.width=((s.views_per_day||0)/max*100)+'%';track.append(fill);row.append(track,node('span',number(s.views_per_day)));chart.append(row);}
  $('#recommendation').textContent=d.insights.recommendation?'Format recommandé : '+kinds[d.insights.recommendation]+'. Échantillon 2–14 jours, comparaison indicative.':'Pas encore assez de données comparables pour privilégier un format.';
+ const plan=$('#week-plan');plan.replaceChildren();
+ const fmt=new Intl.DateTimeFormat('fr-FR',{timeZone:d.settings.timezone,weekday:'long',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+ for(const p of d.plan||[]){const row=node('div',undefined,'run no-image');row.append(node('strong',fmt.format(new Date(p.date))),node('p',(p.title?p.title+' · ':'')+(statuses[p.state]||({pending:'À préparer',past:'Passé'}[p.state])||p.state)+(p.publication_date?' · Envoi prévu '+fmt.format(new Date(p.publication_date)):'')));plan.append(row);}
+ const list=$('#story-list');list.replaceChildren();
+ for(const story of d.stories||[]){const row=node('div',undefined,'run no-image');row.append(node('strong',story.subject),node('p',story.words+' mots · '+(statuses[story.state]||'En attente')));
+ if(!story.run_id){const b=node('button','Retirer');b.type='button';b.onclick=async()=>{if(!confirm('Retirer cette histoire en attente ?'))return;try{await api('/stories/'+story.id,{method:'DELETE'});await refresh();}catch(e){show(e.message,true);}};row.append(b);}list.append(row);}
+ if(!list.children.length)list.append(node('p','Aucune histoire dans la file.','muted'));
  runs.replaceChildren();for(const r of d.runs){
    const row=node('article',undefined,'run'+(r.thumbnail?'':' no-image'));
    if(r.thumbnail){const img=node('img');img.src='/api/autopilot/'+r.id+'/thumbnail';img.alt='Miniature générée';img.loading='lazy';row.append(img);}
@@ -61,11 +69,12 @@ function render(d){
 }
 async function refresh(initial=false){const seq=++frame;try{const d=await api();if(seq!==frame)return;if(initial&&!dirty)fields(d.settings);render(d);}catch(e){show(e.message);}}
 form.addEventListener('input',()=>{dirty=true;updateFields();});
-form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const s={};for(const el of form.elements)if(el.name&&el.type!=='radio')s[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;s.format=form.elements.format.value;s.style=form.elements.style.value;
+form.onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const s={};for(const el of form.elements)if(el.name&&el.type!=='radio')s[el.name]=el.type==='checkbox'?el.checked:(el.type==='number'||el.name==='lookahead_days')?Number(el.value):el.value;s.format=form.elements.format.value;s.style=form.elements.style.value;
  try{await api('',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(s)});dirty=false;show('Configuration enregistrée.');await refresh(true);}catch(e){show(e.message);}finally{busy=false;}};
 selector.onchange=()=>{if(dirty&&!confirm('Abandonner les modifications non enregistrées ?')){selector.value=selected;return;}selected=selector.value;dirty=false;refresh(true);};
 $('#new').onclick=async()=>{if(dirty&&!confirm('Abandonner les modifications non enregistrées ?'))return;const name=prompt('Nom de la nouvelle chaîne');if(!name?.trim())return;try{const c=await api('/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim()})},false);selected=c.id;dirty=false;await refresh(true);}catch(e){show(e.message);}};
 $('#preview').onclick=async()=>{if(dirty){show('Enregistrez d’abord les modifications.',true);return;}try{await api('/preview',{method:'POST'});show('Test local réservé : aucune publication.',true);await refresh();}catch(e){show(e.message,true);}};
 $('#load').onclick=async()=>{try{const items=await api('/channels');const list=$('#channels');list.replaceChildren();for(const x of items){const o=node('option');o.value=x.id;o.label=x.name;list.append(o);}show(items.length+' chaîne(s) trouvée(s). Sélectionnez un identifiant.');}catch(e){show(e.message);}};
 $('#trends').onclick=async()=>{const list=$('#trendlist');list.textContent='Chargement…';try{const d=await api('/trends?region='+encodeURIComponent($('#region').value));list.replaceChildren();if(!d.configured){list.textContent='Configurer YOUTUBE_DATA_API_KEY dans .env pour consulter les tendances.';return;}for(const x of d.items){const n=node('div',undefined,'trend');n.append(node('strong',x.title),node('small',x.channel+' · '+number(x.views)+' vues'));list.append(n);}if(!d.items.length)list.textContent='Aucun résultat disponible.';}catch(e){list.textContent=e.message;}};
+$('#story-form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget;const campaign=selected;const payload={subject:f.elements.subject.value,text:f.elements.text.value};const b=f.querySelector('button');b.disabled=true;try{await api('/stories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(selected===campaign)f.reset();show('Histoire ajoutée. Elle sera réservée au prochain créneau disponible.',true);await refresh();}catch(e){show(e.message,true);}finally{b.disabled=false;}};
 refresh(true);setInterval(()=>{if(!busy)refresh();},5000);
