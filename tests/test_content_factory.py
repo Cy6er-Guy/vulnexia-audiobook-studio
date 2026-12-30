@@ -43,6 +43,7 @@ class FactoryTests(unittest.TestCase):
             data=editorial.metadata({"title":"# THÈME ÉDITORIAL","text":"Clara découvre un carnet mystérieux."},a.Settings(topic="brief").model_dump(),False)
             self.assertEqual(data["source"],"workspace")
             self.assertEqual(data["title"],"La papeterie des étoiles")
+            self.assertEqual(data["description"],"Clara découvre un carnet mystérieux.")
             editorial.assert_publishable_metadata(data)
             self.assertNotIn("THÈME",data["title"])
 
@@ -108,10 +109,42 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(data["title"],"Récit original")
         self.assertEqual(data["source"],"local")
 
+    def test_metadata_rejects_production_markers_in_all_fields(self):
+        clean={"title":"Le jardin secret","description":"Une histoire nocturne.","tags":["conte","nuit","récit","magie","jardin"],"source":"workspace"}
+        for field,value in (("title","Conte généré par I.A."),("description","Original story, AI-assisted narration."),("description","قصة بمساعدة الذكاء الاصطناعي"),("tags",["conte","nuit","récit","magie","AIgenerated"]),("tags",["conte","nuit","récit","magie","IA"])):
+            with self.subTest(field=field,value=value),self.assertRaises(editorial.ProductionMentionError):
+                editorial.assert_publishable_metadata(dict(clean,**{field:value}))
+        editorial.assert_publishable_metadata(clean)
+        # Ordinary French verbs such as « j'ai » must not be detected as AI.
+        editorial.assert_publishable_metadata(dict(clean,description="J’ai trouvé le chemin, mais je n'ai rien vu."))
+
+    def test_metadata_retry_and_block(self):
+        bad="title: Le jardin\ndescription: Une histoire assistée par IA.\ntags: conte, nuit, jardin, magie, sommeil"
+        good="title: Le jardin\ndescription: Une promenade nocturne.\ntags: conte, nuit, jardin, magie, sommeil"
+        with patch.object(editorial,"WorkspaceClient") as c,patch.object(editorial.time,"sleep"):
+            c.return_value.ask.side_effect=[bad,good]
+            result=editorial.metadata({"text":"Clara ouvre la porte."},a.Settings().model_dump(),False)
+            self.assertEqual(result["description"],"Une promenade nocturne.")
+            c.return_value.ask.side_effect=[bad,bad]
+            result=editorial.metadata({"text":"Clara ouvre la porte."},a.Settings().model_dump(),False)
+            self.assertEqual(result["source"],"local")
+            self.assertEqual(result["description"],"Récit original.")
+
+    def test_legacy_footer_only_and_postiz_guard(self):
+        for footer in editorial.LEGACY_SEO_SUFFIX.values():
+            old={"description":"Une histoire.\n\n"+footer}
+            self.assertEqual(editorial.clean_legacy_seo(old)["description"],"Une histoire.")
+            self.assertTrue(old["description"].endswith(footer))
+        client=object.__new__(Postiz);client.request=MagicMock()
+        with self.assertRaises(editorial.ProductionMentionError):
+            client.publish(a.Settings().model_dump(),{},"Conte IA","Description","date")
+        client.request.assert_not_called()
+
     def test_postiz_payload(self):
         client=object.__new__(Postiz);client.request=MagicMock(return_value=[{"postId":"p"}])
         client.publish(a.Settings(channel="id",publication="automatic").model_dump(),{"id":"video","path":"/v"},"Title","Description","date",tags=["conte"],thumbnail={"id":"image","path":"/i"})
         body=json.loads(client.request.call_args.args[1])
         self.assertEqual(body["posts"][0]["settings"]["thumbnail"]["id"],"image")
+        self.assertTrue(body["posts"][0]["settings"]["made_with_ai"])
         self.assertEqual(body["posts"][0]["settings"]["tags"][0]["value"],"conte")
 if __name__=="__main__":unittest.main()
