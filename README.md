@@ -1025,3 +1025,20 @@ Les histoires déjà réservées ne sont pas automatiquement rejouées.
 Le mixage v4 plafonne l'ambiance à 12 % du niveau RMS de la voix active
 (environ -18,4 dB), y compris pour les annotations anciennes et les aperçus.
 Les vidéos déjà rendues ne sont pas modifiées ; un nouveau rendu est nécessaire.
+
+
+### Métadonnées SEO centrées sur le récit
+
+Le titre, la description et les mots-clés ne décrivent que l'histoire, ses
+personnages, son genre et son ambiance. Aucune signature automatique sur les
+outils de production n'est ajoutée. Les mentions du procédé de production
+détectées dans les trois champs déclenchent une correction IA bornée ; si la
+correction échoue, le SEO de secours reste exclusivement local et la publication
+est bloquée. Les mentions légales et les réglages de déclaration de contenu
+synthétique propres à YouTube restent indépendants et ne sont pas désactivés
+(`made_with_ai` reste inchangé dans Postiz).
+
+Pour les productions existantes non encore transmises, la reprise ou l'envoi
+manuel retire uniquement l'ancien pied de description exact ajouté par le
+Studio. Aucune publication ou brouillon déjà transmis à Postiz n'est modifié
+automatiquement.
