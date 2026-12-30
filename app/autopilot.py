@@ -552,6 +552,11 @@ def fit_narration_audio(entries,target,short,cache):
     low,high=duration_bounds(target,short)
     if short: high=min(high,60)
     predict=raw/speed+len(entries)/config.FPS
+    # Slightly extend the acceleration only for a borderline long narration.
+    # No relaxation of the output duration window or the Short limit.
+    if predict>high and speed>=1.20:
+        speed=min(1.25,raw/desired)
+        predict=raw/speed+len(entries)/config.FPS
     report={"target_seconds":target,"raw_seconds":round(raw,3),"planned_seconds":round(predict,3),
             "tempo":round(speed,5),"scenes":len(entries)}
     if predict<low or predict>high:

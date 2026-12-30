@@ -44,3 +44,33 @@ class DurationFitTests(unittest.TestCase):
     def test_calibration_from_user_observation(self):
         self.assertEqual(a.calibrated_words(100,34.6,60),173)
         self.assertEqual(a.calibrated_words(200,118.9,60),101)
+
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"FFmpeg required")
+    def test_borderline_long_nine_scene_narration_reuses_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache=Path(tmp); entries=[]
+            for i in range(9):
+                source=cache/f"scene-{i}.wav"
+                seconds=91.247/9
+                with wave.open(str(source),"wb") as w:
+                    w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000)
+                    w.writeframes(b"\x00\x00"*round(seconds*48000))
+                entries.append(({"id":i},source,[{"start":0,"end":duration(source),"text":"Test"}]))
+            fitted,report=a.fit_narration_audio(entries,60,False,cache)
+            self.assertEqual(report["status"],"accepted")
+            self.assertEqual(report["tempo"],1.25)
+            self.assertAlmostEqual(report["raw_seconds"],91.247,places=2)
+            self.assertGreater(report["planned_seconds"],70)
+            self.assertLess(report["planned_seconds"],75)
+            for original,result in zip(entries,fitted):
+                self.assertNotEqual(original[1],result[1])
+                self.assertAlmostEqual(result[2][0]["end"],duration(result[1]),places=3)
+                self.assertEqual(original[2][0]["text"],result[2][0]["text"])
+            self.assertEqual(a.duration_bounds(60,False),(45,75))
+
+    def test_extended_tempo_does_not_allow_oversized_short(self):
+        with patch("app.providers.tts.duration",return_value=91.247),patch.object(a,"ffmpeg") as ffmpeg:
+            with self.assertRaises(a.NarrationDurationError):
+                a.fit_narration_audio([({},Path("original.wav"),[])],60,True,Path("."))
+            ffmpeg.assert_not_called()
