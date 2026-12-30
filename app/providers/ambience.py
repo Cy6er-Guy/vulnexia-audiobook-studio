@@ -44,9 +44,9 @@ def resolve(scene):
     if name=="auto" or (name=="none" and not scene.get("ambience_mode")):
         name=choose_ambience(scene.get("text",""),scene.get("emotion","neutre"))
     if name not in LIBRARY or name=="auto": raise ValueError("Ambiance inconnue.")
-    volume=float(scene.get("ambience_volume",.2))
+    volume=float(scene.get("ambience_volume",.12))
     if not math.isfinite(volume) or not 0<=volume<=.5: raise ValueError("Volume ambiance invalide.")
-    return name,volume
+    return name,min(volume,.12)
 
 def choices(): return [{"id":k,"label":v[0]} for k,v in LIBRARY.items()]
 
@@ -112,12 +112,12 @@ def write_track(path,timeline):
             if name!="none" and volume>0 and level<1:
                 raise ValueError(f"Ambiance {name} silencieuse : vérifier le fichier WAV.")
             # Volume is a ratio to voice (20% = approx -14 dB); cap peaks for headroom.
-            target=max(voice,1200.)*volume
+            target=voice*volume
             gain=min(target/level,24000/peak) if level and peak and volume else 0.
             phase=prev_phase if name==prev_name else 0
             n=min(count,round(RATE*fade)) if name!=prev_name or abs(gain-prev_gain)>1e-6 else 0
             if n:
-                values=array.array("h",(round(prior[(prev_phase+i)%len(prior)]*prev_gain*(1-(i+1)/n)
+                values=array.array("h",(round(prior[(prev_phase+i)%len(prior)]*min(prev_gain,voice*.12/cache[prev_name][1] if cache[prev_name][1] else 0.)*(1-(i+1)/n)
                                                 +current[(phase+i)%len(current)]*gain*((i+1)/n)) for i in range(n)))
                 w.writeframes(values.tobytes());phase+=n
             scaled=array.array("h",(round(v*gain) for v in current)).tobytes() if gain else b"\0\0"
