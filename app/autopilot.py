@@ -21,7 +21,7 @@ from .providers.workspace import WorkspaceClient, WorkspaceError
 from .providers.common import run, ffmpeg
 from .postiz import Postiz
 from .editorial import (assert_narration, assert_seo_isolated, assert_no_brief_copy,
-                        narration_issues, NO_IMAGE_TEXT, STORY_LABEL)
+                        narration_issues, NO_IMAGE_TEXT, STORY_LABEL, clean_legacy_seo)
 
 log=logging.getLogger(__name__)
 UTC=dt.timezone.utc
@@ -211,7 +211,7 @@ def reserve(s,slot,when,preview=False,campaign="default"):
         if not preview and kind!="derived":
             story=c.execute("SELECT id,subject FROM auto_stories WHERE campaign=? AND run_id IS NULL ORDER BY created LIMIT 1",(campaign,)).fetchone()
         if not preview and s.get("source_mode")=="manual" and not story and kind!="derived": return None
-        if not preview and not story and kind!="derived" and not s.get("topic","").strip(): return None
+        if not preview and s.get("enabled") and not story and kind!="derived" and not s.get("topic","").strip(): return None
         ident=uuid.uuid4().hex
         r={"id":ident,"campaign":campaign,"slot":slot,"date":when.isoformat(),"state":"queued","kind":kind,
            "parent":parent,"preview":preview,"settings":dict(s,publication="local") if preview else s,"created":time.time()}
@@ -326,6 +326,7 @@ def reserve_draft(ident,campaign="default"):
         assert_narration(project["text"])
         if not r.get("story_id"): assert_no_brief_copy(project["text"],r["settings"].get("topic",""),minimum=8)
         assert_no_brief_copy(project["title"],r["settings"].get("topic",""))
+        r["seo"]=clean_legacy_seo(r["seo"])
         assert_seo_isolated(r["seo"],r["settings"].get("topic",""))
         if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
             raise ValueError("Un cycle ou incident est encore actif.")
@@ -356,7 +357,9 @@ def execute_draft(ident,token):
         assert_narration(p["text"])
         if not r.get("story_id"): assert_no_brief_copy(p["text"],r["settings"].get("topic",""),minimum=8)
         assert_no_brief_copy(p["title"],r["settings"].get("topic",""))
+        r["seo"]=clean_legacy_seo(r["seo"])
         assert_seo_isolated(r["seo"],r["settings"].get("topic",""))
+        update(ident,seo=r["seo"])
         if p["status"]!="ready" or not p.get("rendered"): raise ValueError("Projet modifié ou rendu indisponible.")
         ann=r["annotation_report"]
         if len(p.get("scenes",[]))!=ann["total"] or any(x.get("annotation_provider")!="workspace" for x in p["scenes"]):
@@ -873,7 +876,7 @@ def execute(ident,resume_token=None):
             folder=db.root(p["id"])/"output"
             # Resolve the story-specific title before FFmpeg writes container metadata.
             # A failed SEO request is recoverable with the 100%-annotated project.
-            seo=r.get("seo") if r.get("project")==p["id"] else None
+            seo=clean_legacy_seo(r.get("seo")) if r.get("project")==p["id"] else None
             if not seo or seo.get("source")!="workspace":
                 seo=metadata(p,s,short)
             assert_seo_isolated(seo,s["topic"])
