@@ -55,7 +55,7 @@ class SceneEdit(BaseModel):
     visual_prompt:str=Field(min_length=1,max_length=1000)
     voice:str|None=Field(default=None,max_length=120)
     ambience:str=Field(default="auto",max_length=40)
-    ambience_volume:float=Field(default=.2,ge=0,le=.5)
+    ambience_volume:float=Field(default=.12,ge=0,le=.12)
 
 class VoiceAssignment(BaseModel):
     voice:str|None=Field(default=None,max_length=120)
@@ -116,7 +116,7 @@ def project(pid:str):
     except Exception: p=db.get(pid)
     folder=db.root(pid)/"cache"
     for s in p["scenes"]:
-        s.setdefault("voice",None);s.setdefault("ambience_volume",.2)
+        s.setdefault("voice",None);s["ambience_volume"]=resolve(s)[1]
         if "ambience" not in s or (s["ambience"]=="none" and not s.get("ambience_mode")): s["ambience"]="auto"
         s["effective_ambience"]=resolve(s)[0]
         tag=audio_key(s,p["language"]); s["audio_ready"]=(folder/f"{tag}.wav").exists() and (folder/f"{tag}.json").exists()
@@ -127,7 +127,7 @@ def project(pid:str):
             import json
             report=json.loads((db.root(pid)/"output"/"metadata.json").read_text()).get("audio_mix",{})
             p["mix_report"]=report
-            if report.get("version")!=MIX_VERSION: p["render_warning"]="Ancien mix audio : relancer le rendu pour bénéficier du mixage v3."
+            if report.get("version")!=MIX_VERSION: p["render_warning"]="Ancien mix audio : relancer le rendu pour bénéficier du mixage v4 (ambiance 12 % maximum)."
         except (OSError,ValueError): p["render_warning"]="Rapport de mix non disponible : relancer le rendu."
     return p
 
@@ -178,7 +178,7 @@ def automatic_ambience(pid:str):
         if p["status"] in queueing.ACTIVE: raise ValueError("Traitement en cours.")
         for s in p["scenes"]:
             # Explicitly requested bulk action; do not touch text, voice, or emotion.
-            s.update(ambience="auto",ambience_mode="manual",ambience_volume=.22)
+            s.update(ambience="auto",ambience_mode="manual",ambience_volume=.12)
         p["rendered"]=False
     db.change(pid,mutate);return {"ok":True}
 
@@ -227,8 +227,18 @@ def autopilot_state(campaign:str="default"):
     rows=autopilot.history(100,campaign)
     current=autopilot.settings(campaign)
     return {"settings":current,"runs":rows,"campaigns":autopilot.campaigns(),
+            "plan":autopilot.weekly_plan(current,campaign), "stories":autopilot.stories(campaign),
             "insights":insight([r for r in autopilot.history(1000,campaign) if r["settings"].get("channel")==current["channel"]]),"postiz_configured":bool(os.getenv("POSTIZ_API_KEY")),
             "postiz_port":os.getenv("POSTIZ_PORT","45678"),"postiz_url":os.getenv("POSTIZ_PUBLIC_URL","http://localhost:45678")}
+
+@app.post("/api/autopilot/stories",status_code=201)
+def autopilot_add_story(body:autopilot.StoryInput,campaign:str="default"):
+    return autopilot.add_story(campaign,body)
+
+@app.delete("/api/autopilot/stories/{ident}")
+def autopilot_remove_story(ident:str,campaign:str="default"):
+    autopilot.remove_story(campaign,ident)
+    return {"ok":True}
 
 @app.post("/api/autopilot/campaigns",status_code=201)
 def autopilot_campaign(body:autopilot.Settings):
