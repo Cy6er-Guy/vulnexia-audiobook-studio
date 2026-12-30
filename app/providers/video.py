@@ -85,7 +85,7 @@ def normalize_video_clock(source,destination):
 def meta_escape(s):
     return str(s).replace("\\","\\\\").replace("=","\\=").replace(";","\\;").replace("#","\\#").replace("\n"," ").replace("\r"," ")
 
-MIX_VERSION=3
+MIX_VERSION=4
 
 def mix_tracks(narration,ambience,output,timeout=None):
     run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-i",narration,"-i",ambience,
@@ -98,7 +98,7 @@ def preview_mix(scene,audio,folder):
     from .ambience import asset
     name,volume=resolve(scene)
     stamp=asset(name).stat().st_mtime_ns if name!="none" and volume else 0
-    tag=key("mix-preview-v3",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"),os.getenv("LOUDNESS_LUFS","-16"))
+    tag=key("mix-preview-v4",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"),os.getenv("LOUDNESS_LUFS","-16"))
     out=folder/f"{tag}.wav"
     if out.exists(): return out
     with tempfile.TemporaryDirectory(dir=folder,prefix=".mix-preview-") as d:
