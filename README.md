@@ -999,3 +999,29 @@ Après annotation Workspace, Piper produit les WAV ; la durée réelle est mesur
 Le contrôle final FFprobe conserve ses seuils (±25 %, minimum ±10 s, limite Short). L'historique affiche la durée brute, la durée prévue et le facteur de tempo (`duration_report`), le nombre de réécritures (`duration_revisions`) et les mesures précédentes (`duration_attempts`). Les mesures du même projet ne sont pas dupliquées lors d'une reprise. Après épuisement du budget, la production reste en incident : ni rendu non conforme ni publication forcée.
 
 Pour reprendre un ancien incident de durée sans fichier vidéo ni publication, mettre les chaînes en pause et utiliser **Reprendre la production** (ou `reserve_resume`), la reprise manuelle reste locale. Une ancienne vidéo de 118,9 s demandée pour 60 s ne doit pas être forcée à ×2 ni déclarée validée : conserver le fichier, clôturer l'incident local sans publication puis lancer un nouveau test. Les cycles restent soumis à la validation éditoriale, aux annotations Workspace complètes, au contrôle technique et aux vérifications Postiz.
+
+### Planification sur sept jours et histoires fournies
+
+Dans **Chaînes autonomes**, choisir **7 jours glissants à préparer en avance**,
+la fréquence quotidienne, l'heure de départ et le fuseau. Le calendrier montre
+les créneaux des sept dates locales (aujourd'hui et les six suivantes). Le worker
+prépare un seul rendu à la fois, réserve les créneaux durablement et évite les
+doublons. Les créneaux trop proches ou passés ne sont pas rattrapés en rafale.
+Pour publier réellement, sélectionner Programmation automatique, la chaîne
+Postiz, la visibilité souhaitée, autoriser les envois et activer les cycles.
+Les réglages existants ne sont pas activés par la mise à jour.
+
+Dans **Mes histoires à programmer**, ajouter un sujet interne et coller le texte
+narratif brut (original ou autorisé). En mode mixte, les histoires en file sont
+prioritaires sur les scripts IA ; en mode « Uniquement mes histoires », la
+production attend si la file est vide (sauf extrait dérivé d'une vidéo déjà créée).
+Une histoire en cours ne peut plus être retirée ; les incidents restent visibles.
+Le texte n'est pas réécrit pour atteindre une durée arbitraire : la durée réelle
+de la narration est utilisée (maximum 30 min en classique, 60 s en Short).
+La validation éditoriale, les annotations Workspace et les contrôles techniques
+restent obligatoires. Le sujet est un repère interne, non injecté dans la vidéo.
+Les histoires déjà réservées ne sont pas automatiquement rejouées.
+
+Le mixage v4 plafonne l'ambiance à 12 % du niveau RMS de la voix active
+(environ -18,4 dB), y compris pour les annotations anciennes et les aperçus.
+Les vidéos déjà rendues ne sont pas modifiées ; un nouveau rendu est nécessaire.
