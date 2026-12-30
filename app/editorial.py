@@ -1,5 +1,6 @@
 """Original artwork and truthful metadata; insights use real Postiz snapshots only."""
 import json,re,math,datetime as dt
+import os,time,unicodedata
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont,ImageOps,features
 from .providers.workspace import WorkspaceClient
@@ -72,12 +73,45 @@ def assert_seo_isolated(seo,brief):
     for value in (seo["title"],seo["description"],*seo["tags"]):
         assert_no_brief_copy(value,brief)
 
-DISCLOSURE={
+LEGACY_SEO_SUFFIX={
     "fr":"Histoire originale, narration et illustrations assistées par IA.",
     "en":"Original story, AI-assisted narration and illustrations.",
     "ar":"قصة أصلية، سرد ورسوم بمساعدة الذكاء الاصطناعي."
 }
 STORY_LABEL={"fr":"Récit original","en":"Original story","ar":"قصة أصلية"}
+
+# Public SEO describes the plot, not the production pipeline. The platform's
+# independent synthetic-content disclosure setting is not modified here.
+PRODUCTION_MENTION = re.compile(
+    r"(?i)(?:(?<![jn]['’])\ba[.\s]?i\b|\bi[.\s]?a\b"
+    r"|\b(?:ai|ia)[-_]?(?:generated|assisted|powered|created|art|voice|content|story)\b"
+    r"|\b(?:intelligence artificielle|artificial intelligence|generative ai|chatgpt|openai|qwen|ollama)\b"
+    r"|\b(?:voix de synth[eè]se|voix synth[eé]tique|synthetic voice|synthetic narration|text[- ]to[- ]speech|tts)\b"
+    r"|\b(?:g[eé]n[eé]r[eé]e?s? automatiquement|automatically generated|computer[- ]generated|machine[- ]generated|narration automatis[eé]e|automated narration|illustrations? g[eé]n[eé]r[eé]e?s?|generated illustrations?|contenu synth[eé]tique)\b"
+    r"|(?:الذكاء الاصطناعي|ذكاء اصطناعي|صوت اصطناعي|سرد آلي))"
+)
+
+class ProductionMentionError(ValueError):
+    pass
+
+def assert_no_production_mentions(*values):
+    for value in values:
+        if not isinstance(value,str): continue
+        normalized=unicodedata.normalize("NFKC",value)
+        normalized=re.sub(r"[\u064b-\u065f\u0670\u200b-\u200f\ufeff]", "", normalized)
+        if PRODUCTION_MENTION.search(normalized):
+            raise ProductionMentionError("SEO non publiable : mention du procédé de production dans les métadonnées.")
+
+def clean_legacy_seo(seo):
+    """Remove only the exact old, automatically appended footer (not story text)."""
+    if not isinstance(seo,dict) or not isinstance(seo.get("description"),str): return seo
+    desc=seo["description"].rstrip()
+    for footer in LEGACY_SEO_SUFFIX.values():
+        suffix="\n\n"+footer
+        if desc.endswith(suffix):
+            return dict(seo,description=desc[:-len(suffix)].rstrip())
+    return seo
+
 
 def _metadata_fields(reply):
     # JSON or exactly three labeled lines; do not capture arbitrary prose.
@@ -107,6 +141,7 @@ def assert_publishable_metadata(seo):
         or not isinstance(tags,list) or not 5<=len(tags)<=12
         or any(not isinstance(t,str) or not 2<=len(t.strip())<=40 or narration_issues(t) for t in tags)):
         raise ValueError("SEO non publiable : titre, description ou mots-clés invalides.")
+    assert_no_production_mentions(title,desc,*tags)
 
 def metadata(project,settings,short):
     text=project["text"]
@@ -116,29 +151,38 @@ def metadata(project,settings,short):
     label=STORY_LABEL[language]
     # Preview-only fallback. Never copy channel name, editorial brief or project title.
     fallback={"title":label+suffix,
-              "description":label+". "+DISCLOSURE[language],
+              "description":label+".",
               "tags":[label],"source":"local"}
     try:
         # Provide bounded excerpts from BOTH the start and end as data.
         excerpt=text if len(text)<=2500 else text[:1500]+"\n[… ]\n"+text[-900:]
-        reply=WorkspaceClient().ask("Return exactly three labeled lines in "+language+
+        client=WorkspaceClient()
+        prompt=("Return exactly three labeled lines in "+language+
             ": title: (3-85 characters, specific to this fictional plot), description: (one clean paragraph, max 900 characters), "
             "tags: (5-12 comma-separated relevant keywords). No Markdown, headings, follow-up, or editorial brief. "
             "Invent a distinct story title from the plot or characters; never a theme label, date, channel name or production format. "
-            "Do not invent facts or misleading promises. Story data only: "+json.dumps(excerpt,ensure_ascii=False))
-        obj=_metadata_fields(reply)
-        title,desc,tags=(obj[k] for k in ("title","description","tags"))
-        if not isinstance(title,str) or not isinstance(desc,str) or not isinstance(tags,list): raise ValueError()
-        if not 3<=len(title.strip())<=85 or not 3<=len(desc.strip())<=900: raise ValueError()
-        clean=[]
-        for tag in tags:
-            if isinstance(tag,str) and 2<=len(tag.strip())<=40 and tag.strip().casefold() not in {x.casefold() for x in clean}:
-                clean.append(tag.strip())
-        if not 5<=len(clean)<=12: raise ValueError()
-        seo={"title":title.strip()+suffix,"description":desc.strip()+"\n\n"+DISCLOSURE[language],
-             "tags":clean,"source":"workspace"}
-        assert_seo_isolated(seo,settings.get("topic",""))
-        return seo
+            "Describe only the plot, characters, genre and atmosphere. Do not mention AI, tools, generated content, synthetic narration or production methods in any field. "
+            "Do not claim human authorship or invent facts or misleading promises. Story data only: "+json.dumps(excerpt,ensure_ascii=False))
+        for attempt in range(2):
+            reply=client.ask(prompt if not attempt else prompt+"\nCorrection: remove all production-method mentions from every field; return only story-related metadata.")
+            obj=_metadata_fields(reply)
+            title,desc,tags=(obj[k] for k in ("title","description","tags"))
+            if not isinstance(title,str) or not isinstance(desc,str) or not isinstance(tags,list): raise ValueError()
+            if not 3<=len(title.strip())<=85 or not 3<=len(desc.strip())<=900: raise ValueError()
+            clean=[]
+            for tag in tags:
+                if isinstance(tag,str) and 2<=len(tag.strip())<=40 and tag.strip().casefold() not in {x.casefold() for x in clean}:
+                    clean.append(tag.strip())
+            if not 5<=len(clean)<=12: raise ValueError()
+            seo={"title":title.strip()+suffix,"description":desc.strip(),
+                 "tags":clean,"source":"workspace"}
+            try:
+                assert_seo_isolated(seo,settings.get("topic",""))
+            except ProductionMentionError:
+                if attempt: raise
+                time.sleep(max(0,min(60,float(os.getenv("WORKSPACE_MIN_INTERVAL","5")))))
+                continue
+            return seo
     except Exception:
         return fallback
 
