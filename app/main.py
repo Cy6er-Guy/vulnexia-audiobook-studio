@@ -216,7 +216,7 @@ def download(pid:str,name:Literal["video.mp4","subtitles.srt","chapters.txt","ch
 
 # The existing authentication middleware also protects the autonomous workflows.
 from . import autopilot
-from .postiz import Postiz
+from .postiz import Postiz, instance_info, instance_options
 
 @app.get("/autopilot")
 def autopilot_page(): return FileResponse(static/"autopilot.html")
@@ -226,10 +226,11 @@ def autopilot_state(campaign:str="default"):
     from .editorial import insight
     rows=autopilot.history(100,campaign)
     current=autopilot.settings(campaign)
+    postiz=instance_info(current["postiz_instance"])
     return {"settings":current,"runs":rows,"campaigns":autopilot.campaigns(),
             "plan":autopilot.weekly_plan(current,campaign), "stories":autopilot.stories(campaign),
-            "insights":insight([r for r in autopilot.history(1000,campaign) if r["settings"].get("channel")==current["channel"]]),"postiz_configured":bool(os.getenv("POSTIZ_API_KEY")),
-            "postiz_port":os.getenv("POSTIZ_PORT","45678"),"postiz_url":os.getenv("POSTIZ_PUBLIC_URL","http://localhost:45678")}
+            "insights":insight([r for r in autopilot.history(1000,campaign) if r["settings"].get("channel")==current["channel"] and r["settings"].get("postiz_instance","primary")==current["postiz_instance"]]),"postiz_configured":postiz["configured"],
+            "postiz_instances":instance_options(),"postiz_url":postiz["public_url"],"postiz_port": "45678" if current["postiz_instance"]=="primary" else "45679"}
 
 @app.post("/api/autopilot/stories",status_code=201)
 def autopilot_add_story(body:autopilot.StoryInput,campaign:str="default"):
@@ -259,9 +260,9 @@ def autopilot_save(body:autopilot.Settings,campaign:str="default"):
     except Exception: raise HTTPException(400,"Configuration invalide : thème, fuseau, chaîne, autorisation ou accès Postiz.")
 
 @app.get("/api/autopilot/channels")
-def autopilot_channels():
+def autopilot_channels(campaign:str="default", instance:str|None=None):
     try:
-        items=Postiz().integrations()
+        items=Postiz(instance if instance is not None else autopilot.settings(campaign)["postiz_instance"]).integrations()
         return [{"id":x["id"],"name":x.get("name",x["id"])} for x in items if x.get("identifier")=="youtube" and not x.get("disabled")]
     except Exception: raise HTTPException(502,"Impossible de lire les chaînes Postiz.")
 
