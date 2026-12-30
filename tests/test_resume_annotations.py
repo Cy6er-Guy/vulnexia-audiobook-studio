@@ -149,10 +149,15 @@ class ResumeTests(unittest.TestCase):
         self.assertTrue(r["resume_local_only"])
         self.assertTrue(a.local_recovery(r))
 
-    def test_active_campaign_or_modified_manuscript_rejected(self):
+    def test_manual_recovery_without_pausing_other_campaigns(self):
         a.save(a.Settings.model_validate(dict(self.s,enabled=True)))
-        with self.assertRaisesRegex(ValueError,"pause"): a.reserve_resume(self.ident)
-        a.save(a.Settings.model_validate(self.s))
+        r=a.reserve_resume(self.ident)
+        self.assertTrue(r["resume_local_only"])
+        self.assertTrue(a.settings()["enabled"])
+        with self.assertRaises(ValueError): a.reserve_resume(self.ident)
+
+    def test_modified_manuscript_rejected_even_when_active(self):
+        a.save(a.Settings.model_validate(dict(self.s,enabled=True)))
         db.change(self.p["id"],lambda p:p.update(text="Autre texte."))
         with self.assertRaisesRegex(ValueError,"modifiés"): a.reserve_resume(self.ident)
 

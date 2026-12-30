@@ -27,6 +27,14 @@ log=logging.getLogger(__name__)
 UTC=dt.timezone.utc
 ACTIVE={"queued","generating","rendering","validating","uploading","publishing"}
 BLOCK={"failed","review","uncertain"}
+
+def blocks_campaign(run):
+    # A quarantined, never-published slot is preserved for review but does
+    # not block future slots. Uncertain publication is never quarantined.
+    return run["state"] in BLOCK and not (
+        run.get("quarantined") and run["state"]!="uncertain"
+        and not run.get("post_id") and not run.get("delivery_job")
+    )
 STYLES={"cinematic":"cinematic illustrated story", "watercolor":"soft watercolor illustration",
         "noir":"high contrast noir illustration", "minimal":"minimal graphic illustration"}
 class Settings(BaseModel):
@@ -204,7 +212,7 @@ def reserve(s,slot,when,preview=False,campaign="default"):
         rows=[json.loads(r[0]) for r in c.execute("SELECT body FROM auto_runs ORDER BY rowid DESC")]
         if any(r["state"] in ACTIVE for r in rows): return None
         rows=[r for r in rows if r.get("campaign","default")==campaign]
-        if any(r["state"] in BLOCK for r in rows): return None
+        if any(blocks_campaign(r) for r in rows): return None
         if campaign!="default": slot=campaign+":"+slot
         if c.execute("SELECT 1 FROM auto_runs WHERE slot=?",(slot,)).fetchone(): return None
         kind,parent=format_for(s,rows)
@@ -239,7 +247,18 @@ def resume_project(r,p):
         raise ValueError("Le manuscrit ou les annotations ont été modifiés ; reprise automatique refusée.")
     return p
 
-TRANSIENT_RESUME={"workspace_engine_timeout","workspace_unreachable","workspace_response_missing"}
+SHARED_TRANSIENT={"workspace_engine_timeout","workspace_unreachable","workspace_response_missing"}
+SCENE_TRANSIENT={"invalid_json","invalid_fields","incomplete","timeout"}
+TRANSIENT_RESUME=SHARED_TRANSIENT|SCENE_TRANSIENT
+SHARED_HARD={"workspace_access","workspace_selector","workspace_engine_http","workspace_busy","workspace_auth",
+             "workspace_config","workspace_tls","workspace_transport","workspace_engine"}
+
+def failure_codes(run):
+    return {x["code"] for x in (run.get("annotation_report") or {}).get("reasons",[])}
+
+def shared_hard(run):
+    return bool(failure_codes(run)&SHARED_HARD or any(
+        re.search(r"\b"+code+r"\b",run.get("error") or "") for code in SHARED_HARD))
 def resume_limit(): return max(0,min(3,int(os.getenv("WORKSPACE_AUTO_RESUME_ATTEMPTS","3"))))
 def retry_delay(): return max(15,min(120,int(os.getenv("WORKSPACE_AUTO_RESUME_MINUTES","15"))))*60
 
@@ -260,14 +279,11 @@ def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
     token=uuid.uuid4().hex
     with db.connection() as c:
         tables(c); c.execute("BEGIN IMMEDIATE")
-        settings_rows=list(c.execute("SELECT body FROM auto_settings"))+list(c.execute("SELECT body FROM auto_campaigns"))
-        if not automatic and any(json.loads(row[0]).get("enabled") for row in settings_rows):
-            raise ValueError("Mettre toutes les chaînes en pause avant la reprise.")
         rows=[json.loads(row[0]) for row in c.execute("SELECT body FROM auto_runs")]
         r=next((x for x in rows if x["id"]==ident and x.get("campaign","default")==campaign),None)
         report=(r or {}).get("annotation_report") or {}
         if (not r or r["state"] not in ({"review"} if automatic else {"review","failed","dismissed"}) or r.get("artifact") or r.get("post_id") or r.get("delivery_job") or not r.get("project")
-            or r.get("kind")=="derived" or report.get("provider")!="workspace"
+            or (automatic and r.get("quarantined")) or r.get("kind")=="derived" or report.get("provider")!="workspace"
             or not report.get("total") or report.get("validated",0)>report["total"]):
             raise ValueError("Aucune annotation Workspace incomplète éligible à la reprise.")
         if automatic:
@@ -278,7 +294,7 @@ def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
                 or not resumable_failure(report) or r.get("auto_resumes",0)>=resume_limit()
                 or not r.get("resume_after") or r["resume_after"]>(now if now is not None else time.time())):
                 raise ValueError("Reprise différée non éligible.")
-        if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
+        if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and blocks_campaign(x) and x.get("campaign","default")==campaign for x in rows):
             raise ValueError("Un cycle ou incident est encore actif.")
         row=c.execute("SELECT body FROM projects WHERE id=?",(r["project"],)).fetchone()
         if not row: raise ValueError("Projet introuvable.")
@@ -287,7 +303,7 @@ def reserve_resume(ident,campaign="default",*,automatic=False,now=None):
         p.update(status="queued",job_id=token,queued_at=time.time(),error=None)
         local_only=local_recovery(r) or not automatic
         r.update(state="queued",resume_job=token,resume_created=time.time(),error=None,resume_after=None,
-                 resume_automatic=automatic,resume_local_only=local_only)
+                 resume_automatic=automatic,resume_local_only=local_only,quarantined=False,quarantine_reason=None,shared_retry_after=None)
         if automatic: r["auto_resumes"]=r.get("auto_resumes",0)+1
         c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
         c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
@@ -329,7 +345,7 @@ def reserve_draft(ident,campaign="default"):
         assert_no_brief_copy(project["title"],r["settings"].get("topic",""))
         r["seo"]=clean_legacy_seo(r["seo"])
         assert_seo_isolated(r["seo"],r["settings"].get("topic",""))
-        if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and x["state"] in BLOCK and x.get("campaign","default")==campaign for x in rows):
+        if any(x["state"] in ACTIVE for x in rows) or any(x["id"]!=ident and blocks_campaign(x) and x.get("campaign","default")==campaign for x in rows):
             raise ValueError("Un cycle ou incident est encore actif.")
         r.update(state="queued",delivery_job=token,delivery_settings=s,delivery_created=time.time(),delivery_retryable=False,error=None)
         c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
@@ -435,30 +451,67 @@ def reconcile():
                             c.execute("UPDATE projects SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(p),p["id"]))
                 c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(latest),r["id"]))
 
+def quarantine(ident,reason,now,shared=False):
+    """Preserve an untransmitted failed slot; no post is replayed or approved."""
+    with db.connection() as c:
+        tables(c); c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT body FROM auto_runs WHERE id=?",(ident,)).fetchone()
+        if not row: return False
+        r=json.loads(row[0])
+        if r["state"] not in {"review","failed"} or r.get("post_id") or r.get("delivery_job") or r.get("quarantined") or shared_hard(r):
+            return False
+        r.update(quarantined=True,quarantine_reason=reason,quarantined_at=now,
+                 resume_after=None,shared_retry_after=now+7200 if shared else None)
+        c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
+        log.warning("Autopilot %s incident isolé : %s",ident,reason)
+        return True
+
 def tick(now=None):
     reconcile()
     now=now or dt.datetime.now(UTC)
+    timestamp=now.timestamp()
     rows=history(1000)
-    # Shared engine: a refusal or incompatible page must stop scheduled traffic across channels.
-    hard={"workspace_access","workspace_selector","workspace_engine_http","workspace_busy","workspace_auth",
-          "workspace_config","workspace_tls","workspace_transport","workspace_engine"}
+    # The shared CPU/Workspace queue allows only one active autonomous run.
+    if any(r["state"] in ACTIVE for r in rows): return
+    # Never bypass a real access/configuration refusal or an ambiguous publication.
+    if any(blocks_campaign(r) and shared_hard(r) for r in rows): return
+    active_campaigns={c["id"]:c["settings"] for c in campaigns() if c["settings"]["enabled"]}
     for r in rows:
-        if r["state"] not in BLOCK: continue
-        codes={x["code"] for x in (r.get("annotation_report") or {}).get("reasons",[])}
-        error=r.get("error") or ""
-        if codes & hard or any(re.search(r"\b"+code+r"\b",error) for code in hard):
-            return
-    # Only a persisted, due, bounded recovery is eligible. Local tests stay local.
-    for r in rows:
-        if r["state"]=="review" and r.get("resume_after") and r["resume_after"]<=now.timestamp():
+        if not blocks_campaign(r) or r["state"] not in {"review","failed"}: continue
+        if r.get("post_id") or r.get("delivery_job"): continue
+        campaign=r.get("campaign","default")
+        current=active_campaigns.get(campaign)
+        if current is None and not local_recovery(r): continue
+        report=r.get("annotation_report") or {}
+        codes=failure_codes(r)
+        shared=bool(codes&SHARED_TRANSIENT)
+        recoverable=(r["state"]=="review" and r.get("project") and not r.get("artifact")
+                     and resumable_failure(report))
+        # Migrate existing malformed-response incidents to bounded recovery.
+        if recoverable and not r.get("resume_after") and r.get("auto_resumes",0)<resume_limit() and not r.get("recovery_exhausted"):
+            if local_recovery(r) or current==Settings.model_validate(r["settings"]).model_dump():
+                r=update(r["id"],resume_after=timestamp+retry_delay(),auto_resume_limit=resume_limit())
+        if recoverable and r.get("resume_after") and r.get("auto_resumes",0)<resume_limit():
+            if r["resume_after"]>timestamp: continue
             try:
-                reserve_resume(r["id"],r.get("campaign","default"),automatic=True,now=now.timestamp())
+                reserve_resume(r["id"],campaign,automatic=True,now=timestamp)
                 return
-            except ValueError: pass
-    # Do not hammer the shared engine with new scheduled cycles during cooldown
-    # or after its recovery budget is exhausted. Explicit dismissal releases it.
-    if any(r["state"] in BLOCK and resumable_failure(r.get("annotation_report") or {}) for r in rows):
-        return
+            except ValueError:
+                # Configuration or checkpoint changed; do not loop or publish.
+                if current is not None:
+                    quarantine(r["id"],"Reprise automatique non éligible",timestamp,shared)
+                continue
+        # A bad manuscript, a failed technical check, or exhausted scene
+        # retries never approves the video. Keep the incident and move on.
+        # Paused campaigns are left untouched for explicit manual review.
+        if current is not None:
+            quarantine(r["id"],"Budget de reprise épuisé ou erreur non récupérable",timestamp,shared)
+    rows=history(1000)
+    # A real shared transient outage delays every campaign, but not forever.
+    # After an exhausted recovery wait two hours before trying future slots.
+    if any((blocks_campaign(r) and failure_codes(r)&SHARED_TRANSIENT)
+           or (r.get("quarantined") and (r.get("shared_retry_after") or 0)>timestamp)
+           for r in rows): return
     pending=[]
     for c in campaigns():
         s=c["settings"]

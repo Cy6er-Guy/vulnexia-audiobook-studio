@@ -934,9 +934,9 @@ Le test `--raw` utilise uniquement un passage de fiction de test. L'endpoint san
 - `workspace_response_missing` : réponse absente sur la page Google AI Mode attendue (HTTP 200, aucun refus détecté, aucun conteneur de réponse ou de fin, absence de résultats de recherche et région principale présente). C'est une absence potentiellement temporaire, pas une preuve que le sélecteur est correct ; éligible à une reprise bornée. Aucun sélecteur alternatif n'est choisi automatiquement.
 - `workspace_engine_timeout` et `workspace_unreachable` : autres erreurs temporaires identifiées, également éligibles à une reprise différée automatique.
 
-Chaque scène traitée est persistée dans SQLite avant la suivante, avec le rapport d'annotations. Les scènes en attente ou issues des règles locales ne peuvent jamais valider une vidéo autonome. Une reprise explicite peut également rouvrir un incident clôturé sans fichier vidéo ni publication, après contrôle du projet. Elle nécessite toutes les chaînes en pause et n'envoie rien à Postiz.
+Chaque scène traitée est persistée dans SQLite avant la suivante, avec le rapport d'annotations. Les scènes en attente ou issues des règles locales ne peuvent jamais valider une vidéo autonome. Une reprise explicite peut également rouvrir un incident clôturé sans fichier vidéo ni publication, après contrôle du projet. Elle nécessite un worker autonome libre (aucun cycle actif), mais n'exige plus de mettre les chaînes en pause ; elle n'envoie rien à Postiz.
 
-Les cycles récurrents actifs en configuration inchangée, les prévisualisations et les reprises manuelles peuvent reprendre automatiquement uniquement les annotations manquantes après un délai d'au moins 15 minutes, au maximum trois reprises (15, 30, puis 60 minutes par défaut). Variables : `WORKSPACE_AUTO_RESUME_ATTEMPTS=3` (0 pour désactiver ; les valeurs existantes dans `.env` sont conservées), `WORKSPACE_AUTO_RESUME_MINUTES=15`. Une prévisualisation ou la continuation d'une reprise manuelle reste strictement locale, même si la chaîne est réactivée. L'historique affiche « Reprise automatique prévue », la date de la prochaine tentative et le compteur. Une fois le budget épuisé, une vérification est nécessaire. Un cycle clôturé, un refus d'accès, une erreur ambiguë, une erreur éditoriale ou un sélecteur invalide ne redémarrent pas automatiquement ; les cycles récurrents en pause ne reprennent pas non plus. Les incidents ouverts liés à l'accès moteur ou au sélecteur, ainsi que l'attente de reprise temporaire, suspendent les nouveaux cycles planifiés de toutes les chaînes. Après une reprise automatique réussie, les contrôles éditoriaux et techniques et la configuration active de publication restent obligatoires ; un transfert dont le résultat est incertain n'est jamais rejoué.
+Les cycles récurrents actifs en configuration inchangée, les prévisualisations et les reprises manuelles peuvent reprendre automatiquement uniquement les annotations manquantes après un délai d'au moins 15 minutes, au maximum trois reprises (15, 30, puis 60 minutes par défaut). Variables : `WORKSPACE_AUTO_RESUME_ATTEMPTS=3` (0 pour désactiver ; les valeurs existantes dans `.env` sont conservées), `WORKSPACE_AUTO_RESUME_MINUTES=15`. Une prévisualisation ou la continuation d'une reprise manuelle reste strictement locale, même si la chaîne est réactivée. L'historique affiche « Reprise automatique prévue », la date de la prochaine tentative et le compteur. Une fois le budget épuisé, une vérification est nécessaire. Un cycle clôturé, un refus d'accès, une erreur ambiguë, une erreur éditoriale ou un sélecteur invalide ne redémarrent pas automatiquement ; les cycles récurrents en pause ne reprennent pas non plus. Les incidents d'accès ou de configuration du moteur partagé bloquent les requêtes. Les erreurs temporaires d'une scène (JSON invalide, champs invalides, réponse incomplète ou timeout) permettent à l'autre chaîne de travailler pendant le délai de reprise. Après épuisement des reprises, un incident sans publication est isolé et les prochains créneaux peuvent reprendre. Après une reprise automatique réussie, les contrôles éditoriaux et techniques et la configuration active de publication restent obligatoires ; un transfert dont le résultat est incertain n'est jamais rejoué.
 
 Après mise à jour, les anciens incidents `workspace_selector` ne sont pas automatiquement reclassés : leurs diagnostics ne contiennent pas le nouvel indicateur de page. Vérifier l'erreur actuelle et effectuer une reprise explicite unique d'un ancien incident d'annotation, sans artefact ni transfert ; si une nouvelle absence de réponse est détectée comme temporaire, le planificateur la prendra ensuite en charge. La reconstruction du service Workspace est nécessaire pour activer le diagnostic enrichi, puis recréer web, worker et autopilot avec le code mis à jour. Ne supprimer aucun volume et ne pas écraser `.env`.
 
@@ -998,7 +998,7 @@ Après annotation Workspace, Piper produit les WAV ; la durée réelle est mesur
 
 Le contrôle final FFprobe conserve ses seuils (±25 %, minimum ±10 s, limite Short). L'historique affiche la durée brute, la durée prévue et le facteur de tempo (`duration_report`), le nombre de réécritures (`duration_revisions`) et les mesures précédentes (`duration_attempts`). Les mesures du même projet ne sont pas dupliquées lors d'une reprise. Après épuisement du budget, la production reste en incident : ni rendu non conforme ni publication forcée.
 
-Pour reprendre un ancien incident de durée sans fichier vidéo ni publication, mettre les chaînes en pause et utiliser **Reprendre la production** (ou `reserve_resume`), la reprise manuelle reste locale. Une ancienne vidéo de 118,9 s demandée pour 60 s ne doit pas être forcée à ×2 ni déclarée validée : conserver le fichier, clôturer l'incident local sans publication puis lancer un nouveau test. Les cycles restent soumis à la validation éditoriale, aux annotations Workspace complètes, au contrôle technique et aux vérifications Postiz.
+Pour reprendre un ancien incident de durée sans fichier vidéo ni publication, attendre que le worker autonome soit libre et utiliser **Reprendre la production** (ou `reserve_resume`), la reprise manuelle reste locale. Une ancienne vidéo de 118,9 s demandée pour 60 s ne doit pas être forcée à ×2 ni déclarée validée : conserver le fichier, clôturer l'incident local sans publication puis lancer un nouveau test. Les cycles restent soumis à la validation éditoriale, aux annotations Workspace complètes, au contrôle technique et aux vérifications Postiz.
 
 ### Planification sur sept jours et histoires fournies
 
@@ -1144,3 +1144,27 @@ primaire n'est remplacée. Pour configurer l'instance secondaire avant
 l'activation des nouvelles sources, copier uniquement
 `compose.postiz-secondary.yml` et `scripts/configure_postiz_secondary.py`
 depuis l'archive dans l'installation en cours.
+
+
+### Production continue 24 h/24, 7 j/7
+
+Activer chaque chaîne, choisir la planification à 7 jours, conserver les horaires
+de publication voulus et laisser le service `autopilot` démarré. Le calendrier est
+glissant ; le worker partagé produit un cycle à la fois, de jour comme de nuit.
+Les réservations existantes sont conservées et les créneaux passés ne sont pas
+rejoués en rafale. Les incidents isolés restent visibles et ne valent jamais
+validation. Une erreur de scène récupérable déclenche jusqu'à trois reprises
+différées ; une panne temporaire du moteur partagé entraîne une attente commune
+et, après épuisement, un refroidissement de deux heures. Un refus d'accès ou une
+configuration moteur invalide exige une correction. Une publication incertaine
+bloque sa chaîne sans renvoyer le post. La cadence configurée est un objectif,
+pas une garantie de débit CPU ou de disponibilité de YouTube.
+
+Depuis une archive de cette version extraite dans un autre dossier, lancer
+`python3 scripts/activate_continuous_scheduler.py /chemin/studio`. Le script
+arrête uniquement la réservation de nouveaux cycles, attend jusqu'à trois heures
+la fin des travaux déjà réservés et vérifie de nouveau le worker avant de modifier
+les sources. Les services Postiz et les volumes restent intacts. Le script
+redémarre le planificateur s'il tournait avant l'opération ; sinon le démarrer
+explicitement avec `docker compose start autopilot`. Ne pas modifier les fichiers
+sources pendant le rendu d'un cycle.
