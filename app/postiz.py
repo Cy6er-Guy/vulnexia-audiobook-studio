@@ -2,14 +2,35 @@
 import json, os, urllib.request, urllib.parse, uuid
 from .providers.workspace import NoRedirect
 
+INSTANCE_NAMES = ("primary", "secondary")
+
+def instance_info(instance="primary"):
+    if instance not in INSTANCE_NAMES:
+        raise ValueError("Instance Postiz inconnue.")
+    prefix = "POSTIZ_" if instance == "primary" else "POSTIZ_SECONDARY_"
+    default_url = "" if instance == "primary" else "http://postiz-secondary:5000/api/public/v1"
+    return {
+        "id": instance,
+        "label": "Postiz principal" if instance == "primary" else "Postiz secondaire",
+        "configured": bool(os.getenv(prefix+"API_KEY", "").strip()),
+        "public_url": os.getenv(prefix+"PUBLIC_URL", "http://localhost:"+("45678" if instance=="primary" else "45679")),
+        "api_url": os.getenv(prefix+"API_URL", default_url),
+    }
+
+def instance_options():
+    return [{k:v for k,v in instance_info(i).items() if k != "api_url"} for i in INSTANCE_NAMES]
+
 class Postiz:
-    def __init__(self):
-        self.base = os.getenv("POSTIZ_API_URL", "").rstrip("/")
-        self.token = os.getenv("POSTIZ_API_KEY", "").strip()
+    def __init__(self, instance="primary"):
+        info = instance_info(instance)
+        self.instance = instance
+        self.base = info["api_url"].rstrip("/")
+        prefix = "POSTIZ_" if instance == "primary" else "POSTIZ_SECONDARY_"
+        self.token = os.getenv(prefix+"API_KEY", "").strip()
         url = urllib.parse.urlsplit(self.base)
         if not self.token or not url.hostname or url.username or url.password or url.query or url.fragment:
-            raise ValueError("Configurer POSTIZ_API_URL et POSTIZ_API_KEY.")
-        if url.scheme != "https" and not (url.scheme == "http" and url.hostname == "postiz"):
+            raise ValueError("Configurer la clé et l’adresse de cette instance Postiz.")
+        if url.scheme != "https" and not (url.scheme == "http" and url.hostname == ("postiz" if instance == "primary" else "postiz-secondary") and (instance == "primary" or url.port == 5000)):
             raise ValueError("Postiz requiert HTTPS ou le réseau Docker privé postiz.")
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
