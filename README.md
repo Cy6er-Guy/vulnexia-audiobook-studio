@@ -1042,3 +1042,105 @@ Pour les productions existantes non encore transmises, la reprise ou l'envoi
 manuel retire uniquement l'ancien pied de description exact ajouté par le
 Studio. Aucune publication ou brouillon déjà transmis à Postiz n'est modifié
 automatiquement.
+
+## Deuxième instance Postiz : identifiants OAuth indépendants
+
+Le Studio accepte deux instances de publication indépendantes. Les campagnes
+existantes restent sur `primary` (port 45678) sans migration destructive.
+La deuxième instance (`secondary`, port 45679) possède ses propres secrets,
+son compte Postiz, son PostgreSQL, son Redis, son Temporal et ses volumes.
+Le seul réseau commun est `vulnexia-audiobook_default`, sur lequel le frontend/API
+secondaire apparaît sous le nom unique `postiz-secondary`. Les bases ne sont
+pas sur ce réseau partagé. Les rendus continuent dans la file CPU existante,
+un à la fois. Les statistiques suivent l'instance enregistrée dans le cycle.
+
+**Ne jamais lancer `compose.postiz-secondary.yml` comme overlay du premier
+Compose. Ne jamais utiliser `down -v` pour tenter une mise à jour.**
+
+### Installation en deux étapes
+
+1. Renouveler tout secret OAuth déjà communiqué. Dans le projet Google Cloud
+   secondaire, activer YouTube Data API v3, configurer les utilisateurs test
+   et le client Web. URI de redirection :
+   `<URL publique secondaire>/integrations/social/youtube`.
+   Préférer une URL HTTPS distincte via reverse proxy vers 127.0.0.1:45679.
+   Le HTTP direct au port 45679 est réservé aux essais sur réseau de confiance.
+2. Exécuter depuis le répertoire du Studio :
+
+   ```bash
+   python3 scripts/configure_postiz_secondary.py init
+   ```
+
+   Le script demande les nouveaux identifiants sans écho, génère des secrets
+   propres à l'instance et réutilise l'image Postiz locale de la première
+   instance. Aucun redémarrage de la première stack. Il écrit le fichier
+   `.env.postiz-secondary` avec permissions 0600. Prévoir des ressources et
+   de l'espace disque pour une deuxième base et les futures vidéos.
+3. Dans Postiz secondaire, créer le compte local, connecter la deuxième chaîne
+   YouTube et obtenir sa clé Public API. Fermer ensuite les inscriptions :
+
+   ```bash
+   python3 scripts/configure_postiz_secondary.py lock
+   python3 scripts/configure_postiz_secondary.py link
+   ```
+
+   La commande link vérifie l'API secondaire et au moins une chaîne YouTube
+   active ; elle ajoute seulement les variables POSTIZ_SECONDARY_* à .env
+   après sauvegarde. Aucun redémarrage de Studio n'est automatique. Ne jamais
+   utiliser la clé Google à cet endroit.
+
+4. Une fois les sources de mise à jour présentes, **attendre la fin de tout
+   traitement**, arrêter le planificateur et empêcher de nouvelles demandes GUI
+   avant de recréer web, worker et autopilot avec l'overlay source. Ne pas
+   redémarrer les services Postiz/Temporal existants. Reprendre le planificateur
+   après vérification. La commande habituelle de mise à jour source est :
+
+   ```bash
+   docker compose -f docker-compose.yml -f compose.source.yml up -d \
+     --no-build --no-deps --force-recreate web worker autopilot
+   ```
+
+5. Dans /autopilot : Nouvelle chaîne, choisir Postiz secondaire, Charger,
+   sélectionner l'identifiant YouTube, enregistrer en pause et mode local.
+   Vérifier un rendu puis un brouillon privé avant d'activer les publications.
+   Changer d'instance dans le formulaire efface l'ancien identifiant YouTube
+   et retire l'autorisation de publication.
+
+Vérification en CLI :
+
+```bash
+python3 scripts/configure_postiz_secondary.py status
+docker compose exec -T worker python - <<'PYTHON'
+from app.postiz import Postiz
+for instance in ("primary", "secondary"):
+    print(instance, [(x["id"], x.get("name")) for x in Postiz(instance).integrations()
+                     if x.get("identifier")=="youtube" and not x.get("disabled")])
+PYTHON
+```
+
+Les anciennes données ne contenant pas de champ `postiz_instance` sont
+interprétées comme appartenant à l'instance principale. Les identifiants de
+chaîne ne sont uniques qu'au sein d'une instance. Une clé secondaire absente
+ou une intégration indisponible bloque la publication au lieu de basculer vers
+le premier Postiz. Les jetons Google en mode test peuvent expirer au bout de
+sept jours : planifier la mise en production OAuth conformément aux exigences
+Google. Une seconde instance n'est pas une manière de contourner les limites
+ou les règles des API YouTube.
+
+Les installations utilisant exactement la version hebdomadaire
+`c805cfbcdc5b0c1d9f7346c096fb1580f75e2249` peuvent utiliser le script
+d'activation sûr depuis la **nouvelle archive extraite séparément** :
+
+```bash
+python3 /chemin/archive-extraite/scripts/activate_postiz_secondary.py /chemin/studio-installe
+```
+
+Le script compare les fichiers locaux à la version attendue, refuse les
+modifications locales inconnues, suspend le planificateur et vérifie les
+registres RQ et les états SQLite avant de stopper le worker. Il restaure
+les services antérieurs si un traitement est actif. Les fichiers sources
+sont sauvegardés avant copie. Aucune base, vidéo ou configuration OAuth
+primaire n'est remplacée. Pour configurer l'instance secondaire avant
+l'activation des nouvelles sources, copier uniquement
+`compose.postiz-secondary.yml` et `scripts/configure_postiz_secondary.py`
+depuis l'archive dans l'installation en cours.
