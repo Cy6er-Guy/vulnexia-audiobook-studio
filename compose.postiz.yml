@@ -1,0 +1,2 @@
+# Compatibility with old commands: Postiz is now built into docker-compose.yml.
+services: {}

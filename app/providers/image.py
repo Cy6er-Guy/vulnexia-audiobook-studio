@@ -51,6 +51,14 @@ class Procedural(ImageProvider):
         for _ in range(10000):
             x,y=rng.randrange(w),rng.randrange(h)
             d.point((x,y),fill=blend(im.getpixel((x,y)),light,.09))
+        style=scene.get("visual_style")
+        if style=="noir":
+            im=ImageOps.autocontrast(ImageOps.grayscale(im)).convert("RGB")
+        elif style=="watercolor":
+            from PIL import ImageFilter
+            im=Image.blend(im.filter(ImageFilter.GaussianBlur(2)),Image.new("RGB",im.size,"#f5e6d1"),.30)
+        elif style=="minimal":
+            im=ImageOps.posterize(im,3)
         im.save(output,"PNG")
 
 class Assets(ImageProvider):

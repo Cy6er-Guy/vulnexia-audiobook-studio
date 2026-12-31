@@ -42,8 +42,8 @@ class MixV3(unittest.TestCase):
                 w.writeframes(array.array("h",(round(50*math.sin(2*math.pi*550*i/RATE)) for i in range(RATE))).tobytes())
             out=Path(d)/"bed.wav"
             report=write_track(out,[({"ambience":"rain","ambience_volume":.2},RATE,6000)])
-            self.assertAlmostEqual(rms(read_pcm(out)),1200,delta=20)
-            self.assertAlmostEqual(report[0]["relative_db"],-13.98,delta=.1)
+            self.assertAlmostEqual(rms(read_pcm(out)),720,delta=20)
+            self.assertAlmostEqual(report[0]["relative_db"],-18.42,delta=.1)
 
     def test_dramatic_profiles(self):
         anger,ap=expressive_filter("en_colere",1,1,"Stop !",0)

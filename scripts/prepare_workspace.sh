@@ -20,7 +20,7 @@ if [[ -z "$source_dir" ]]; then
   done
   if [[ -z "$source_dir" ]] && valid_source "$target" && [[ -f "$target/.vulnexia-staged" ]]; then
     echo "Using existing local Workspace build context."
-    exit 0
+    source_dir=$target
   fi
 fi
 if [[ -z "$source_dir" ]] || ! valid_source "$source_dir"; then
@@ -49,6 +49,9 @@ for file in "${files[@]}"; do
   if [[ "$parent" != "." ]]; then install -d -m 755 "$stage/$parent"; fi
   install -m 644 "$source_dir/$file" "$stage/$file"
 done
+python3 scripts/patch_workspace_context.py "$stage"
+install -m 644 scripts/workspace_ollama.py "$stage/workspace_ollama.py"
+python3 scripts/patch_workspace_ollama.py "$stage"
 # This context contains only the explicit allowlist already; exclusions are defense in depth.
 printf '%s\n' '.vulnexia-staged' 'data/' 'certs/' 'secrets/' '.env*' '.git' '*.pem' '*.key' > "$stage/.dockerignore"
 touch "$stage/.vulnexia-staged"

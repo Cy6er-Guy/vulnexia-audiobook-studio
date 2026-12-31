@@ -6,6 +6,7 @@ import re
 import textwrap
 import wave
 from pathlib import Path
+from fractions import Fraction
 from .common import ffmpeg, run, key, atomic_text
 from .tts import duration
 from .ambience import write_track, speech_rms, resolve, dbfs
@@ -17,7 +18,7 @@ def timestamp(seconds, srt=False):
 
 def make_clip(audio,image,folder,previous=None):
     fps=config.FPS; frames=max(1,math.ceil(duration(audio)*fps))
-    tag=key("clip-v4",audio.name,image.name,previous.name if previous else "",config.WIDTH,config.HEIGHT,fps)
+    tag=key("clip-v5",audio.name,image.name,previous.name if previous else "",config.WIDTH,config.HEIGHT,fps)
     clip=folder/f"{tag}.mp4"
     if not clip.exists():
         tmp=folder/f"{tag}.tmp.mp4"
@@ -26,7 +27,8 @@ def make_clip(audio,image,folder,previous=None):
             f"zoompan=z='1+0.07*on/{max(1,frames-1)}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={config.WIDTH}x{config.HEIGHT}:fps={fps},"
             "format=yuv420p")
         try:
-            args=["-frames:v",str(frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20","-threads",str(config.THREADS),tmp]
+            args=["-frames:v",str(frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20","-threads",str(config.THREADS),"-r",str(fps),"-fps_mode","cfr",
+                  "-video_track_timescale","90000","-movie_timescale","90000",tmp]
             if previous:
                 # Cross-dissolve the previous illustration over the beginning of the next scene.
                 # No audio or timeline overlap; the incoming scene keeps its full frame count.
@@ -42,10 +44,48 @@ def make_clip(audio,image,folder,previous=None):
         finally: tmp.unlink(missing_ok=True)
     return clip,frames
 
+def frame_rate_exact(stream,fps=None):
+    """Both declared rates must represent the intended rational frame rate."""
+    fps=config.FPS if fps is None else fps
+    try:
+        return all(Fraction(stream[k])==fps for k in ("r_frame_rate","avg_frame_rate"))
+    except (KeyError,ValueError,TypeError,ZeroDivisionError):
+        return False
+
+def probe_video_clock(path):
+    result=run(["ffprobe","-v","error","-select_streams","v:0","-show_entries",
+                "stream=r_frame_rate,avg_frame_rate","-of","json",path],timeout=30)
+    return json.loads(result.stdout)["streams"][0]
+
+def concat_manifest(clips,fps):
+    # The concat demuxer works in microseconds. Round cumulative boundaries,
+    # not individual durations, to avoid drift across thousands of scenes.
+    frame=0; lines=[]
+    for path,count in clips:
+        start=round(frame*1_000_000/fps)
+        frame+=count
+        end=round(frame*1_000_000/fps)
+        lines.append(f"file '{path.name}'\nduration {(end-start)/1_000_000:.6f}\n")
+    return "".join(lines)
+
+def normalize_video_clock(source,destination):
+    """Repair video timing only; keep AAC, chapter metadata and source intact."""
+    if Path(source).resolve()==Path(destination).resolve():
+        raise ValueError("Source et destination doivent être distinctes.")
+    run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-i",source,
+         "-map","0:v:0","-map","0:a:0","-map_metadata","0","-map_chapters","0",
+         "-vf",f"fps={config.FPS}","-fps_mode","cfr","-c:v","libx264",
+         "-preset","veryfast","-crf","20","-threads",str(config.THREADS),
+         "-video_track_timescale","90000","-movie_timescale","90000",
+         "-c:a","copy","-movflags","+faststart",destination],timeout=config.JOB_TIMEOUT)
+    if not frame_rate_exact(probe_video_clock(destination)):
+        raise ValueError("Fréquence d'image non conforme après normalisation.")
+
+
 def meta_escape(s):
     return str(s).replace("\\","\\\\").replace("=","\\=").replace(";","\\;").replace("#","\\#").replace("\n"," ").replace("\r"," ")
 
-MIX_VERSION=3
+MIX_VERSION=4
 
 def mix_tracks(narration,ambience,output,timeout=None):
     run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-i",narration,"-i",ambience,
@@ -58,7 +98,7 @@ def preview_mix(scene,audio,folder):
     from .ambience import asset
     name,volume=resolve(scene)
     stamp=asset(name).stat().st_mtime_ns if name!="none" and volume else 0
-    tag=key("mix-preview-v3",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"),os.getenv("LOUDNESS_LUFS","-16"))
+    tag=key("mix-preview-v4",audio.name,name,volume,stamp,os.getenv("AMBIENCE_CROSSFADE","0.6"),os.getenv("LOUDNESS_LUFS","-16"))
     out=folder/f"{tag}.wav"
     if out.exists(): return out
     with tempfile.TemporaryDirectory(dir=folder,prefix=".mix-preview-") as d:
@@ -78,12 +118,12 @@ class VideoProvider:
         clips=[]; cues=[]; chapters=[]; timeline=[]; cursor=0; previous=None
         combined=folder/"combined.tmp.wav"; concat=folder/"concat.tmp.txt"; metadata=folder/"chapters.tmp.ffmeta"
         final=folder/"video.mp4"; temporary=folder/"video.tmp.mp4"
-        ambience=folder/"ambience.tmp.wav"; mixed=folder/"mixed.tmp.wav"
+        ambience=folder/"ambience.tmp.wav"; mixed=folder/"mixed.tmp.wav"; corrected=folder/"video.cfr.tmp.mp4"
         try:
             with wave.open(str(combined),"wb") as w:
                 w.setparams((1,2,48000,0,"NONE","not compressed"))
                 for i,(scene,audio,image,scene_cues) in enumerate(entries):
-                    clip,frames=make_clip(audio,image,folder,previous); clips.append(clip); previous=image
+                    clip,frames=make_clip(audio,image,folder,previous); clips.append((clip,frames)); previous=image
                     samples=round(frames/config.FPS*48000)
                     with wave.open(str(audio),"rb") as a: raw=a.readframes(a.getnframes())
                     timeline.append((scene,samples,speech_rms(raw)))
@@ -102,7 +142,7 @@ class VideoProvider:
             if has_ambience:
                 mix_tracks(combined,ambience,mixed,config.JOB_TIMEOUT)
                 source=mixed
-            concat.write_text("".join(f"file '{p.name}'\n" for p in clips))
+            concat.write_text(concat_manifest(clips,config.FPS))
             metadata.write_text(";FFMETADATA1\n"+"title="+meta_escape(project["title"])+"\n"+"".join(
                 f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(c['start']*1000)}\nEND={round(c['end']*1000)}\ntitle={meta_escape(c['title'])}\n" for c in chapters))
             target=float(os.getenv("LOUDNESS_LUFS","-16"))
@@ -113,7 +153,10 @@ class VideoProvider:
             if all(math.isfinite(float(report[k])) for k in ("input_i","input_tp","input_lra","input_thresh","target_offset")):
                 af+=f":measured_I={report['input_i']}:measured_TP={report['input_tp']}:measured_LRA={report['input_lra']}:measured_thresh={report['input_thresh']}:offset={report['target_offset']}:linear=true"
             run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-f","concat","-safe","1","-i",concat,"-i",source,"-i",metadata,
-                 "-map","0:v:0","-map","1:a:0","-map_metadata","2","-map_chapters","2","-c:v","copy","-af",af,"-ar","48000","-ac","2","-c:a","aac","-b:a","192k","-movflags","+faststart",temporary],timeout=config.JOB_TIMEOUT)
+                 "-map","0:v:0","-map","1:a:0","-map_metadata","2","-map_chapters","2","-c:v","copy","-af",af,"-ar","48000","-ac","2","-c:a","aac","-b:a","192k","-video_track_timescale","90000","-movie_timescale","90000","-movflags","+faststart",temporary],timeout=config.JOB_TIMEOUT)
+            if not frame_rate_exact(probe_video_clock(temporary)):
+                normalize_video_clock(temporary,corrected)
+                os.replace(corrected,temporary)
             srt="\n".join(f"{i}\n{timestamp(c['start'],True)} --> {timestamp(c['end'],True)}\n{chr(10).join(textwrap.wrap(c['text'],width=44))}\n" for i,c in enumerate(cues,1))
             atomic_text(folder/"subtitles.srt",srt)
             chapter_text="\n".join(f"{timestamp(c['start'])} {c['title']}" for c in chapters)
@@ -122,5 +165,5 @@ class VideoProvider:
             atomic_text(folder/"metadata.json",json.dumps({"title":project["title"],"description":project["title"]+"\n\n"+chapter_text,"chapters":chapters,"duration_seconds":cursor/48000,"loudness_target":target,"audio_mix":{"version":MIX_VERSION,"ambience_mixed":has_ambience,"scenes":mix_report}},ensure_ascii=False,indent=2))
             os.replace(temporary,final)
         finally:
-            for p in (combined,concat,metadata,temporary,ambience,mixed): p.unlink(missing_ok=True)
+            for p in (combined,concat,metadata,temporary,ambience,mixed,corrected): p.unlink(missing_ok=True)
         return final

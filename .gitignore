@@ -12,3 +12,9 @@ models/
 workspace-build-context/
 workspace-source/
 .workspace-stage.*/
+postiz-stack/
+
+.env.*
+!.env.example
+
+postiz-secondary-source-backup-*/

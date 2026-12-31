@@ -8,3 +8,6 @@ services:
     volumes:
       - ./app:/studio/app:ro
       - ./scripts:/studio/scripts:ro
+  autopilot:
+    volumes:
+      - ./app:/studio/app:ro
