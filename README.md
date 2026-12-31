@@ -1224,7 +1224,8 @@ audio/images ne sont pas concernés. Aucun appel de suppression à YouTube/Posti
 3. Vérifier `docker compose logs --since=30m autopilot` et dans le GUI
    « Publiée · confirmée ». Après le délai de sécurité, « Vidéos locales
    supprimées ». Une clé absente affiche le statut correspondant et interdit
-   la suppression.
+   la suppression par le vérificateur intégré. Un contrôle complémentaire sans
+   clé, moins probant, est décrit dans le [guide d’exploitation](docs/EXPLOITATION.md).
 
 Mise à jour d'une installation déjà sur le correctif continu (154a36e) :
 extraire l'archive de la nouvelle version séparément puis exécuter depuis
@@ -1234,3 +1235,8 @@ Postiz. Tester la première publication réelle et la suppression d'un rendu
 de test sur le serveur avant de considérer la recette en production terminée.
 Documentation API : [Postiz list posts](https://docs.postiz.com/public-api/posts/list)
 et [YouTube video status](https://developers.google.com/youtube/data/reference/rest/v3/videos).
+
+
+## Guide d’exploitation
+
+Voir [Exploitation, chaînes supplémentaires, maintenance et sauvegardes](docs/EXPLOITATION.md).

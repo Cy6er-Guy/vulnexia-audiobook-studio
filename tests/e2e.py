@@ -43,7 +43,8 @@ def main():
     req(path+f"/scenes/{scene['id']}","PUT",body)
     req(path+"/render","POST");p=wait(path);assert p["rendered"]
     report=req(path+"/download/metadata.json")["audio_mix"]
-    assert report["version"]==3 and report["ambience_mixed"]
+    assert report["version"]==4 and report["ambience_mixed"], report
+    assert all(0 < s["volume"] <= .12 for s in report["scenes"]), report
     assert all(s["ambience_dbfs"] is not None and -25<s["relative_db"]<=-18.4 for s in report["scenes"])
     assert req(path+"/scenes/1/preview/mix",raw=True)[:4]==b"RIFF"
     with tempfile.TemporaryDirectory() as d:

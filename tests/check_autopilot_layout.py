@@ -17,7 +17,7 @@ with sync_playwright() as p:
                 r.fulfill(json={"settings":s,"runs":[],"campaigns":[{"id":"default","settings":s}],
                     "insights":{"views":None,"observed":0,"formats":{"long":{"count":0,"views_per_day":None},
                     "short":{"count":0,"views_per_day":None}},"recommendation":None},
-                    "postiz_configured":False,"postiz_url":"http://localhost:45678"})
+                    "postiz_instances":[{"id":"primary","label":"Postiz principal","configured":False,"public_url":"http://localhost:45678"},{"id":"secondary","label":"Postiz secondaire","configured":False,"public_url":"http://localhost:45679"}],"postiz_configured":False,"postiz_url":"http://localhost:45678"})
             elif "/static/" in u:
                 f=root/u.split("/static/")[1].split("?")[0]
                 r.fulfill(body=f.read_text(),content_type="text/css" if f.suffix==".css" else "application/javascript")
@@ -47,7 +47,7 @@ with sync_playwright() as p:
             r.fulfill(json={"settings":settings,"runs":[run],"campaigns":[{"id":"default","settings":settings}],
                 "insights":{"views":None,"observed":0,"formats":{"long":{"count":0,"views_per_day":None},
                 "short":{"count":0,"views_per_day":None}},"recommendation":None},
-                "postiz_configured":True,"postiz_url":"http://localhost:45678"})
+                "postiz_instances":[{"id":"primary","label":"Postiz principal","configured":True,"public_url":"http://localhost:45678"},{"id":"secondary","label":"Postiz secondaire","configured":False,"public_url":"http://localhost:45679"}],"postiz_configured":True,"postiz_url":"http://localhost:45678"})
         elif "/static/" in u:
             f=root/u.split("/static/")[1].split("?")[0]
             r.fulfill(body=f.read_text(),content_type="text/css" if f.suffix==".css" else "application/javascript")
