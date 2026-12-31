@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import Literal
-from . import db, config, queueing
+from . import db, config, queueing, quota
 from .providers.workspace import WorkspaceClient, WorkspaceError
 from .providers.common import run, ffmpeg
 from .postiz import Postiz
@@ -44,10 +44,12 @@ class Settings(BaseModel):
     topic:str=Field("",max_length=500)
     language:Literal["fr","en","ar"]="fr"
     style:Literal["cinematic","watercolor","noir","minimal"]="cinematic"
-    format:Literal["long","short","both","derived"]="long"
+    format:Literal["long","short","both","derived","quota"]="long"
     long_seconds:int=Field(300,ge=60,le=1800)
     short_seconds:int=Field(45,ge=15,le=60)
     frequency:int=Field(1,ge=1,le=12)
+    long_frequency:int=Field(4,ge=1,le=12)
+    short_frequency:int=Field(10,ge=1,le=12)
     lookahead_days:Literal[0,7]=0
     source_mode:Literal["mixed","manual"]="mixed"
     start_hour:int=Field(9,ge=0,le=23)
@@ -130,6 +132,8 @@ def create_campaign(name):
 
 def save(s,campaign="default"):
     ZoneInfo(s.timezone)
+    if s.enabled and s.format=="quota" and (os.getenv("AUTOPILOT_QUOTA_ENABLED","0")!="1" or s.lookahead_days!=7):
+        raise ValueError("Quotas : recette de capacité et AUTOPILOT_QUOTA_ENABLED=1 requis, avec planification 7 jours.")
     if s.enabled and s.source_mode=="mixed" and not s.topic.strip(): raise ValueError("Indiquer un thème original.")
     if s.publication!="local":
         if not s.channel.strip() or not s.approved: raise ValueError("Choisir la chaîne et autoriser la transmission à Postiz.")
@@ -164,6 +168,7 @@ def update(ident, **kwargs):
         return r
 
 def slots(s,now):
+    if s["format"]=="quota": return quota.slots(s,now)
     local=now.astimezone(ZoneInfo(s["timezone"]))
     # Spread across remaining hours of local calendar day, no catch-up burst.
     start=local.replace(hour=s["start_hour"],minute=0,second=0,microsecond=0)
@@ -189,9 +194,10 @@ def weekly_plan(s,campaign,now=None):
         for slot,t in slots(s,dt.datetime.combine(today+dt.timedelta(days=day),dt.time(12),zone)):
             key=slot if campaign=="default" else campaign+":"+slot
             r=rows.get(key)
-            result.append({"date":t.isoformat(),"state":("published" if r.get("publication_proof") else r["state"]) if r else ("past" if t<now else "pending"),
+            result.append({"date":t.isoformat(),"state":("published" if r.get("publication_proof") else r["state"]) if r else ("past" if t<now else "protected" if quota.protected(slot,rows.values(),s,campaign) else "pending"),
                            "title":(r.get("seo") or {}).get("title") or r.get("story_subject") if r else None,
-                           "publication_date":r.get("publication_date") if r else None})
+                           "publication_date":r.get("publication_date") if r else None,
+                           "kind":r["kind"] if r else (quota.QUOTA.fullmatch(slot).group(2) if quota.QUOTA.fullmatch(slot) else None)})
     return result
 
 def format_for(s, rows):
@@ -213,9 +219,16 @@ def reserve(s,slot,when,preview=False,campaign="default"):
         if any(r["state"] in ACTIVE for r in rows): return None
         rows=[r for r in rows if r.get("campaign","default")==campaign]
         if any(blocks_campaign(r) for r in rows): return None
+        if not preview and quota.protected(slot,rows,s,campaign): return None
+        if not preview and s["format"]=="quota":
+            if os.getenv("AUTOPILOT_QUOTA_ENABLED","0")!="1" or s.get("lookahead_days")!=7: return None
+            match=quota.QUOTA.fullmatch(slot)
+            if not match or (slot,when) not in slots(s,when): return None
+            kind,parent=match.group(2),None
+        else:
+            kind,parent=format_for(s,rows)
         if campaign!="default": slot=campaign+":"+slot
         if c.execute("SELECT 1 FROM auto_runs WHERE slot=?",(slot,)).fetchone(): return None
-        kind,parent=format_for(s,rows)
         story=None
         if not preview and kind!="derived":
             story=c.execute("SELECT id,subject FROM auto_stories WHERE campaign=? AND run_id IS NULL ORDER BY created LIMIT 1",(campaign,)).fetchone()
@@ -475,7 +488,8 @@ def tick(now=None):
     if any(r["state"] in ACTIVE for r in rows): return
     # Never bypass a real access/configuration refusal or an ambiguous publication.
     if any(blocks_campaign(r) and shared_hard(r) for r in rows): return
-    active_campaigns={c["id"]:c["settings"] for c in campaigns() if c["settings"]["enabled"]}
+    active_campaigns={c["id"]:c["settings"] for c in campaigns() if c["settings"]["enabled"]
+                      and (c["settings"]["format"]!="quota" or os.getenv("AUTOPILOT_QUOTA_ENABLED","0")=="1")}
     for r in rows:
         if not blocks_campaign(r) or r["state"] not in {"review","failed"}: continue
         if r.get("post_id") or r.get("delivery_job"): continue
@@ -516,9 +530,12 @@ def tick(now=None):
     for c in campaigns():
         s=c["settings"]
         if not s["enabled"]: continue
-        used={r["slot"] for r in history(1000,c["id"])}
+        if s["format"]=="quota" and os.getenv("AUTOPILOT_QUOTA_ENABLED","0")!="1": continue
+        campaign_rows=history(1000,c["id"])
+        used={r["slot"] for r in campaign_rows}
         due=[(slot,t) for slot,t in upcoming_slots(s,now)
-             if (slot if c["id"]=="default" else c["id"]+":"+slot) not in used]
+             if (slot if c["id"]=="default" else c["id"]+":"+slot) not in used
+             and not quota.protected(slot,campaign_rows,s,c["id"])]
         if due: pending.append((due[0][1],c["id"],s,due[0][0]))
     last={c["id"]:0 for c in campaigns()}
     for r in history(1000):
@@ -904,6 +921,7 @@ def execute(ident,resume_token=None):
         r["state"]="generating"
         c.execute("UPDATE auto_runs SET updated=?,body=? WHERE id=?",(time.time(),json.dumps(r),ident))
     s=Settings.model_validate(r["settings"]).model_dump(); campaign=r.get("campaign","default"); short=r["kind"]!="long"; target=s["short_seconds"] if short else s["long_seconds"]
+    native_short=short and s["format"]=="quota" and r["kind"]=="short"
     try:
         if shutil.disk_usage(config.DATA).free<2*1024**3: raise ValueError("Espace disque insuffisant (2 Gio minimum)")
         if r["kind"]=="derived":
@@ -935,12 +953,16 @@ def execute(ident,resume_token=None):
                 seo=metadata(p,s,short)
             assert_seo_isolated(seo,s["topic"])
             update(ident,seo=seo)
-            p=db.change(p["id"],lambda x:x.update(title=seo["title"],scenes=annotated))
+            if native_short:
+                annotated=[dict(x,visual_orientation="portrait") for x in annotated]
+                fitted=[(dict(x,visual_orientation="portrait"),audio,cues) for x,audio,cues in fitted]
+            p=db.change(p["id"],lambda x:x.update(title=seo["title"],scenes=annotated,
+                                                    **({"visual_orientation":"portrait"} if native_short else {})))
             entries=[(x,audio,make_image(x,cache),cues) for x,audio,cues in fitted]
             source=VideoProvider().render(p,entries,folder)
             db.change(p["id"],lambda x:x.update(status="ready",progress=100,rendered=True))
             start=0; end=float(probe(source)["format"]["duration"])
-        artifact=folder/("short-"+ident+".mp4") if short else source
+        artifact=folder/("short-"+ident+".mp4") if short and not native_short else source
         if r["kind"]=="derived":
             from .editorial import metadata
             excerpt=" ".join(scene["text"] for scene,chapter in zip(p.get("scenes",[]),chapters)
@@ -952,7 +974,7 @@ def execute(ident,resume_token=None):
         if short:
             update(ident,state="rendering")
             if end-start>60: raise ValueError("Short trop long ; ajuster la durée du manuscrit.")
-            vertical(source,artifact,start,end,seo["title"])
+            if not native_short: vertical(source,artifact,start,end,seo["title"])
         update(ident,state="validating",project=p["id"],artifact=artifact.name)
         if r.get("story_id"):
             latest=next(x for x in history(1000) if x["id"]==ident)
@@ -963,7 +985,7 @@ def execute(ident,resume_token=None):
         thumbnail(artifact,thumb,seo["title"],short)
         update(ident,thumbnail=thumb.name)
         current=settings(campaign)
-        if local_recovery(r) or s["publication"]=="local" or not current["enabled"] or current!=s:
+        if local_recovery(r) or s["publication"]=="local" or not current["enabled"] or current!=s or (s["format"]=="quota" and os.getenv("AUTOPILOT_QUOTA_ENABLED","0")!="1"):
             update(ident,state="validated"); return
         assert_seo_isolated(seo,s["topic"])
         client=Postiz(s["postiz_instance"])
@@ -1005,3 +1027,4 @@ def main():
         time.sleep(20)
 
 if __name__=="__main__": main()
+

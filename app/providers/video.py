@@ -16,15 +16,17 @@ def timestamp(seconds, srt=False):
     ms=round(seconds*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
     return f"{h:02}:{m:02}:{s:02}"+(f",{ms:03}" if srt else "")
 
-def make_clip(audio,image,folder,previous=None):
+def make_clip(audio,image,folder,previous=None,*,portrait=False):
+    width,height=(1080,1920) if portrait else (config.WIDTH,config.HEIGHT)
+    canvas_w,canvas_h=(1440,2560) if portrait else (2560,1440)
     fps=config.FPS; frames=max(1,math.ceil(duration(audio)*fps))
-    tag=key("clip-v5",audio.name,image.name,previous.name if previous else "",config.WIDTH,config.HEIGHT,fps)
+    tag=key("clip-v5",audio.name,image.name,previous.name if previous else "",width,height,fps)
     clip=folder/f"{tag}.mp4"
     if not clip.exists():
         tmp=folder/f"{tag}.tmp.mp4"
         # Separate audio avoids accumulating AAC encoder delay per scene.
-        vf=(f"scale=2560:1440:force_original_aspect_ratio=increase,crop=2560:1440,"
-            f"zoompan=z='1+0.07*on/{max(1,frames-1)}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={config.WIDTH}x{config.HEIGHT}:fps={fps},"
+        vf=(f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase,crop={canvas_w}:{canvas_h},"
+            f"zoompan=z='1+0.07*on/{max(1,frames-1)}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={fps},"
             "format=yuv420p")
         try:
             args=["-frames:v",str(frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20","-threads",str(config.THREADS),"-r",str(fps),"-fps_mode","cfr",
@@ -34,7 +36,7 @@ def make_clip(audio,image,folder,previous=None):
                 # No audio or timeline overlap; the incoming scene keeps its full frame count.
                 transition=min(.35,frames/fps/2)
                 graph=(f"[0:v]{vf}[current];"
-                       f"[1:v]scale={config.WIDTH}:{config.HEIGHT}:force_original_aspect_ratio=increase,crop={config.WIDTH}:{config.HEIGHT},"
+                       f"[1:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
                        f"format=yuva420p,fade=t=out:st=0:d={transition:.4f}:alpha=1[prior];"
                        "[current][prior]overlay=shortest=1,format=yuv420p[v]")
                 ffmpeg("-i",image,"-loop","1","-framerate",str(fps),"-i",previous,"-filter_complex_threads",str(config.THREADS),"-filter_complex",graph,"-map","[v]",*args)
@@ -123,7 +125,7 @@ class VideoProvider:
             with wave.open(str(combined),"wb") as w:
                 w.setparams((1,2,48000,0,"NONE","not compressed"))
                 for i,(scene,audio,image,scene_cues) in enumerate(entries):
-                    clip,frames=make_clip(audio,image,folder,previous); clips.append((clip,frames)); previous=image
+                    clip,frames=make_clip(audio,image,folder,previous,portrait=project.get("visual_orientation")=="portrait"); clips.append((clip,frames)); previous=image
                     samples=round(frames/config.FPS*48000)
                     with wave.open(str(audio),"rb") as a: raw=a.readframes(a.getnframes())
                     timeline.append((scene,samples,speech_rms(raw)))
@@ -157,7 +159,7 @@ class VideoProvider:
             if not frame_rate_exact(probe_video_clock(temporary)):
                 normalize_video_clock(temporary,corrected)
                 os.replace(corrected,temporary)
-            srt="\n".join(f"{i}\n{timestamp(c['start'],True)} --> {timestamp(c['end'],True)}\n{chr(10).join(textwrap.wrap(c['text'],width=44))}\n" for i,c in enumerate(cues,1))
+            srt="\n".join(f"{i}\n{timestamp(c['start'],True)} --> {timestamp(c['end'],True)}\n{chr(10).join(textwrap.wrap(c['text'],width=28 if project.get("visual_orientation")=="portrait" else 44))}\n" for i,c in enumerate(cues,1))
             atomic_text(folder/"subtitles.srt",srt)
             chapter_text="\n".join(f"{timestamp(c['start'])} {c['title']}" for c in chapters)
             atomic_text(folder/"chapters.txt",chapter_text+"\n")
@@ -167,3 +169,4 @@ class VideoProvider:
         finally:
             for p in (combined,concat,metadata,temporary,ambience,mixed,corrected): p.unlink(missing_ok=True)
         return final
+

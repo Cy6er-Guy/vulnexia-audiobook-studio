@@ -38,8 +38,8 @@ d'image. Les ressources doivent être immuables pendant un job.
 Les images sont produites en 768x448 (ou 448x768 si orientation portrait
 demandée explicitement au fournisseur). Le contrôle ne garantit pas une
 image artistiquement parfaite ni une cohérence exacte des personnages.
-L'orientation portrait n'est pas encore reliée au planificateur Shorts :
-le rendu vidéo existant demeure inchangé.
+Dans le premier incrément l'orientation portrait n'était pas reliée aux Shorts ;
+voir l'incrément 2 ci-dessous.
 
 Tests du fournisseur avec un faux exécutable : erreurs, empreintes, taille,
 cache, style, seed, image uniforme. Ce n'est pas une preuve d'inférence réelle.
@@ -78,9 +78,7 @@ identifie la voix française ff_siwis et le corpus SIWIS CC BY : vérifier et
 respecter les obligations d'attribution avant diffusion. Ne pas masquer les
 mentions légalement requises. Une seule voix française native identifiée;
 ne pas prétendre avoir plusieurs acteurs français. Aucun clonage.
-Le prochain incrément doit intégrer le moteur sélectionné avec cache par
-modèle/voix, prosodie naturelle (sans les fortes modulations de Piper),
-et conserver le mix ambiance ≤12% du RMS vocal et -16 LUFS.
+L'intégration expérimentale et ses limites sont documentées dans l'incrément 2.
 
 ## Cadence Shorts : plan de capacité
 
@@ -95,10 +93,80 @@ il ne reste que 482 min pour les images. Pour 128 images/jour (hypothèse
 8 par long, 4 par Short), cela implique environ 3,8 min/image au maximum.
 Mesurer ces trois durées et les pics de RAM/disque avant de choisir la cadence.
 
-À implémenter après benchmark : quotas long/Short indépendants, créneaux
+Plan initial : quotas long/Short indépendants, créneaux
 réservés durablement par format/chaîne, rotation équitable, histoire complète
 ou extrait distinct (pas de répétition automatique), 1080x1920 avec
 cadrage natif et sous-titres lisibles, protection/références des sources
 jusqu'au dernier Short dérivé, puis confirmation de publication et rétention
 existantes. Ne pas augmenter la cadence en cas d'incident, de quota YouTube
 ou de manque de disque. Ne jamais activer automatiquement.
+
+
+## Incrément 2 — Kokoro français et quotas séparés (expérimental)
+
+### Voix française locale
+
+Dans une installation **de recette isolée** (pas le serveur en production),
+préparer les deux fichiers de la release indiquée plus haut sous
+`/models/audio/kokoro`. Les empreintes SHA-256 sont intégrées au fournisseur,
+qui refuse tout poids absent ou différent. Le paquet `kokoro-onnx==0.4.9`
+n'est installé qu'avec le build optionnel du worker.
+
+```dotenv
+INSTALL_KOKORO=1
+TTS_PROVIDER=kokoro
+KOKORO_MODELS_DIR=/models/audio/kokoro
+```
+
+Construire le worker de recette (`docker compose build worker`), puis lancer
+le benchmark comparatif déjà documenté. Le worker utilise ONNX Runtime CPU,
+avec `CPU_THREADS` threads intra-op et un thread inter-op. Les modèles et
+le cache restent locaux; aucun téléchargement automatique ni repli Piper.
+La voix unique ff_siwis remplace explicitement les sélections Piper en mode
+Kokoro. Pour l'anglais ou l'arabe, garder Piper : Kokoro refuse ces langues
+dans cette intégration. Le pitch de la voix neuronale est conservé; les
+modulations de tempo par scène sont limitées à 0,90–1,10, en plus de
+l'ajustement de durée final existant. Les limites ambiance 12 % et cible
+-16 LUFS restent celles du mix normal. Les obligations de licence et
+d'attribution doivent être vérifiées avant usage commercial.
+
+Les tests automatisés contrôlent les ressources simulées, la sélection,
+le cache, le rejet des WAV invalides et le traitement FFmpeg réel.
+Ils ne chargent pas les poids ONNX et ne prouvent ni qualité vocale réelle
+ni tenue des performances sur le serveur OVH. Le benchmark utilise désormais
+le fournisseur intégré, et compare deux WAV bruts du même texte.
+
+### Quotas indépendants et vidéo verticale
+
+Le mode `format=quota` est distinct des modes historiques `both` et
+`derived`. Choisir « Quotas séparés » dans Autopilot, avec
+`long_frequency=4` (ou 2 pour Archives du Mystère), `short_frequency=10`,
+`lookahead_days=7`. Les réglages historiques restent inchangés par défaut.
+Le calendrier inscrit chaque créneau avec un identifiant date/type/index,
+et espace les créneaux dans le temps local, même aux changements d'heure.
+Un changement de mode ou de quota ne remplace jamais les créneaux d'une
+date déjà réservée sous un autre calendrier; ils apparaissent comme protégés.
+Un créneau raté n'est pas rattrapé automatiquement. Une seule réservation
+globale est active. Les histoires de la file manuelle sont consommées une
+fois; les Shorts de ce mode sont des récits indépendants, non des extraits
+du long. La protection des sources des anciens modes dérivés reste intacte.
+
+Les Shorts du nouveau mode produisent directement un MP4 1080x1920 à 30 fps
+et des sous-titres SRT de largeur réduite. Stable Diffusion reçoit
+l'orientation portrait; les anciens fournisseurs d'images peuvent encore
+fournir une image paysage recadrée. Les sous-titres restent des fichiers
+séparés (pas de sous-titres incrustés ni d'envoi séparé à YouTube dans ce
+lot). Les mêmes contrôles éditoriaux, audio et vidéo empêchent une
+publication invalide. Le rendu de test depuis l'interface reste un long
+pour ce nouveau mode.
+
+Le mode quota reste bloqué par défaut au niveau serveur :
+`AUTOPILOT_QUOTA_ENABLED=0`. La recette devra d'abord mesurer les
+temps réels long/Short/image, l'espace maximum consommé et les quotas
+YouTube/Postiz. Ne passer cette variable à 1 que dans un environnement
+isolé avec un budget validé. Pour l'objectif 26 vidéos/jour avec 20 % de
+marge, la somme quotidienne des temps mesurés doit rester sous 1152 minutes;
+il faut également conserver une marge disque et tenir compte des médias
+en attente de confirmation de publication. Les valeurs 4/10 et 2/10
+calculent 98 et 84 créneaux/semaine, soit 182 au total, pas une garantie
+de pouvoir les produire. Aucun changement de production automatique.

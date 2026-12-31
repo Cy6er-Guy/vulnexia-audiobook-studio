@@ -14,6 +14,8 @@ CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8080"]
 FROM base AS worker
 USER root
 ARG INSTALL_GOOGLE_AI=1
+ARG INSTALL_KOKORO=0
+RUN if [ "$INSTALL_KOKORO" = 1 ]; then pip install "kokoro-onnx==0.4.9"; fi
 # Node 22 is required by recent Camoufox packages; use the matching Debian base.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
@@ -41,3 +43,4 @@ FROM base AS web
 COPY --chown=studio:studio app app
 COPY --chown=studio:studio scripts scripts
 COPY --chown=studio:studio tests tests
+

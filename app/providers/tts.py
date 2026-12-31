@@ -7,6 +7,7 @@ import wave
 from pathlib import Path
 from .common import run, ffmpeg, key, atomic_text
 from .. import config, voices
+from .kokoro_voice import KokoroFrench, natural_filter, resource_identity, VERSION, VOICE
 
 # Speed multiplier, semitones, inter-phrase silence seconds, presence EQ dB.
 # These intentionally separate the dramatic profiles; no claim of neural emotion support.
@@ -72,12 +73,15 @@ class CommandTTS(TTSProvider):
 
 def get_provider():
     name=os.getenv("TTS_PROVIDER","piper")
-    return {"piper":Piper,"espeak":Espeak,"command":CommandTTS}[name]()
+    return {"piper":Piper,"espeak":Espeak,"command":CommandTTS,"kokoro":KokoroFrench}[name]()
 
 def duration(path):
     with wave.open(str(path),"rb") as w: return w.getnframes()/w.getframerate()
 
 def audio_key(scene, language):
+    if os.getenv("TTS_PROVIDER","piper")=="kokoro":
+        return key(VERSION, VOICE, resource_identity(), os.getenv("TTS_CACHE_VERSION","1"), language, scene.get("audio_revision",""),
+                   {k:scene[k] for k in ("text","speaker","emotion","intensity","pace")})
     selected=scene.get("voice") or voices.default_voice(language,scene["speaker"])
     return key("tts-v5-user-profiles",os.getenv("TTS_PROVIDER","piper"),os.getenv("TTS_CACHE_VERSION","1"),language,selected,scene.get("audio_revision",""),
                {k:scene[k] for k in ("text","speaker","emotion","intensity","pace")})
@@ -86,9 +90,10 @@ def make_audio(scene, language, folder):
     import json
     folder.mkdir(parents=True,exist_ok=True)
     tag=audio_key(scene,language); out=folder/f"{tag}.wav"; info=folder/f"{tag}.json"
+    provider=get_provider()
+    if isinstance(provider,KokoroFrench): provider.check(language)
     if out.exists() and info.exists():
         return out,json.loads(info.read_text())
-    provider=get_provider()
     if isinstance(provider,Piper): provider.voice=scene.get("voice") or None
     pieces=[]
     for sentence in re.split(r"(?<=[.!?…؟؛;:])\s+|\s+(?=[—–])",scene["text"]):
@@ -103,7 +108,7 @@ def make_audio(scene, language, folder):
                 raw=folder/f"{tag}-raw.wav"; mod=folder/f"{tag}-mod.wav"
                 provider.synthesize(part,language,scene["speaker"],scene["emotion"],raw)
                 # Change pitch independently of tempo, then shape presence and pauses.
-                filt,pause=expressive_filter(scene["emotion"],scene["intensity"],scene["pace"],part,i)
+                filt,pause=(natural_filter if isinstance(provider,KokoroFrench) else expressive_filter)(scene["emotion"],scene["intensity"],scene["pace"],part,i)
                 ffmpeg("-i",raw,"-af",filt,"-ac","1","-c:a","pcm_s16le",mod)
                 with wave.open(str(mod),"rb") as source:
                     frames=source.readframes(source.getnframes())
@@ -115,5 +120,9 @@ def make_audio(scene, language, folder):
         if not cues: raise RuntimeError("No audio cues")
         os.replace(tmp,out)
         atomic_text(info,json.dumps(cues,ensure_ascii=False))
-    finally: tmp.unlink(missing_ok=True)
+    finally:
+        tmp.unlink(missing_ok=True)
+        for suffix in ("-raw.wav","-mod.wav"):
+            (folder/f"{tag}{suffix}").unlink(missing_ok=True)
     return out,cues
+

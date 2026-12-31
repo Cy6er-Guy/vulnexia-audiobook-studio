@@ -14,7 +14,9 @@ function updateFields(){
  const f=form.elements.format.value;
  $('#long-field').hidden=f==='short';$('#short-field').hidden=f==='long';
  form.elements.topic.required=form.elements.source_mode.value==='mixed';
- $('#estimate').textContent=number(Number(form.elements.frequency.value)*7);
+ const quota=f==='quota';
+ $('#frequency-field').hidden=quota;$('#long-frequency-field').hidden=!quota;$('#short-frequency-field').hidden=!quota;
+ $('#estimate').textContent=number((quota?Number(form.elements.long_frequency.value)+Number(form.elements.short_frequency.value):Number(form.elements.frequency.value))*7);
 }
 function link(text,url){const a=node('a',text,'button');a.href=url;return a;}
 function render(d){
@@ -24,14 +26,14 @@ function render(d){
  const chosen=d.postiz_instances.find(x=>x.id===form.elements.postiz_instance.value);
  $('#postiz-status').textContent=(chosen?.label||'Postiz')+(chosen?.configured?' · clé configurée':' · clé à configurer');$('#postiz-status').className='pill '+(chosen?.configured?'good':'warn');
  try{const u=new URL(chosen?.public_url||d.postiz_url);if(['http:','https:'].includes(u.protocol))$('#postiz-link').href=u.href;}catch{}
- $('#daily').textContent=number(d.settings.frequency);$('#validated').textContent=d.runs.filter(r=>r.report).length;$('#scheduled').textContent=d.runs.filter(r=>r.state==='scheduled'||r.state==='draft').length;
+ $('#daily').textContent=number(d.settings.format==='quota'?d.settings.long_frequency+d.settings.short_frequency:d.settings.frequency);$('#validated').textContent=d.runs.filter(r=>r.report).length;$('#scheduled').textContent=d.runs.filter(r=>r.state==='scheduled'||r.state==='draft').length;
  $('#views').textContent=number(d.insights.views);$('#views-detail').textContent=d.insights.observed+' vidéo(s) mesurée(s)';
  const stats=d.insights.formats,chart=$('#chart');chart.replaceChildren();const max=Math.max(1,...Object.values(stats).map(x=>x.views_per_day||0));
  for(const [k,s] of Object.entries(stats)){const row=node('div',undefined,'bar-row');row.append(node('span',k==='long'?'Classique':'Shorts'));const track=node('div',undefined,'track'),fill=node('span');fill.style.width=((s.views_per_day||0)/max*100)+'%';track.append(fill);row.append(track,node('span',number(s.views_per_day)));chart.append(row);}
  $('#recommendation').textContent=d.insights.recommendation?'Format recommandé : '+kinds[d.insights.recommendation]+'. Échantillon 2–14 jours, comparaison indicative.':'Pas encore assez de données comparables pour privilégier un format.';
  const plan=$('#week-plan');plan.replaceChildren();
  const fmt=new Intl.DateTimeFormat('fr-FR',{timeZone:d.settings.timezone,weekday:'long',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
- for(const p of d.plan||[]){const row=node('div',undefined,'run no-image');row.append(node('strong',fmt.format(new Date(p.date))),node('p',(p.title?p.title+' · ':'')+(statuses[p.state]||({pending:'À préparer',past:'Passé'}[p.state])||p.state)+(p.publication_date?' · Envoi prévu '+fmt.format(new Date(p.publication_date)):'')));plan.append(row);}
+ for(const p of d.plan||[]){const row=node('div',undefined,'run no-image');row.append(node('strong',fmt.format(new Date(p.date))),node('p',(p.kind?kinds[p.kind]+' · ':'')+(p.title?p.title+' · ':'')+(statuses[p.state]||({pending:'À préparer',past:'Passé',protected:'Créneau protégé (ancien calendrier)'}[p.state])||p.state)+(p.publication_date?' · Envoi prévu '+fmt.format(new Date(p.publication_date)):'')));plan.append(row);}
  const list=$('#story-list');list.replaceChildren();
  for(const story of d.stories||[]){const row=node('div',undefined,'run no-image');row.append(node('strong',story.subject),node('p',story.words+' mots · '+(statuses[story.state]||'En attente')));
  if(!story.run_id){const b=node('button','Retirer');b.type='button';b.onclick=async()=>{if(!confirm('Retirer cette histoire en attente ?'))return;try{await api('/stories/'+story.id,{method:'DELETE'});await refresh();}catch(e){show(e.message,true);}};row.append(b);}list.append(row);}
@@ -84,3 +86,4 @@ $('#load').onclick=async()=>{try{const instance=form.elements.postiz_instance.va
 $('#trends').onclick=async()=>{const list=$('#trendlist');list.textContent='Chargement…';try{const d=await api('/trends?region='+encodeURIComponent($('#region').value));list.replaceChildren();if(!d.configured){list.textContent='Configurer YOUTUBE_DATA_API_KEY dans .env pour consulter les tendances.';return;}for(const x of d.items){const n=node('div',undefined,'trend');n.append(node('strong',x.title),node('small',x.channel+' · '+number(x.views)+' vues'));list.append(n);}if(!d.items.length)list.textContent='Aucun résultat disponible.';}catch(e){list.textContent=e.message;}};
 $('#story-form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget;const campaign=selected;const payload={subject:f.elements.subject.value,text:f.elements.text.value};const b=f.querySelector('button');b.disabled=true;try{await api('/stories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(selected===campaign)f.reset();show('Histoire ajoutée. Elle sera réservée au prochain créneau disponible.',true);await refresh();}catch(e){show(e.message,true);}finally{b.disabled=false;}};
 refresh(true);setInterval(()=>{if(!busy)refresh();},5000);
+
