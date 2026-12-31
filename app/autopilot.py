@@ -189,7 +189,7 @@ def weekly_plan(s,campaign,now=None):
         for slot,t in slots(s,dt.datetime.combine(today+dt.timedelta(days=day),dt.time(12),zone)):
             key=slot if campaign=="default" else campaign+":"+slot
             r=rows.get(key)
-            result.append({"date":t.isoformat(),"state":r["state"] if r else ("past" if t<now else "pending"),
+            result.append({"date":t.isoformat(),"state":("published" if r.get("publication_proof") else r["state"]) if r else ("past" if t<now else "pending"),
                            "title":(r.get("seo") or {}).get("title") or r.get("story_subject") if r else None,
                            "publication_date":r.get("publication_date") if r else None})
     return result
@@ -202,7 +202,7 @@ def format_for(s, rows):
         if preferred and len(successes)%3!=2: return preferred,None
         if preferred: return ("short" if preferred=="long" else "long"),None
         return ("short" if successes and successes[0]["kind"]=="long" else "long"),None
-    if s["format"]=="derived" and successes and successes[0]["kind"]=="long":
+    if s["format"]=="derived" and successes and successes[0]["kind"]=="long" and not successes[0].get("local_media_removed"):
         return "derived",successes[0]["project"]
     return ("short" if s["format"]=="short" else "long"),None
 
@@ -600,6 +600,7 @@ def write_script(s,seconds,progress=None,*,word_target=None):
                      if calibrated else f"Strict length: {low}-{high} words (aim {aim}); at most {max_scenes} compact narrative paragraphs. ")
         prompt=(f"Write an original fictional audiobook in {language}, private editorial guidance (never quote it, its headings or labels): {s['topic']}. "
                 f"Part {i+1}/{count}. "+length_hint+
+                ("Open immediately with a vivid, story-specific event or unanswered question, in the first two sentences, without a generic introduction. " if i==0 else "Maintain an engaging progression and concrete sensory details. ")+
                 "Do not split every sentence into a paragraph. Keep dialogue inside paragraphs when possible. Return only narration and dialogue, "
                 "no headings, Markdown, instructions, links, citations, or existing copyrighted text. "
                 "Continue the story without repeating the previous passage; finish the story only in the last part. Previous ending: "+(" ".join(parts)[-500:]))
@@ -968,6 +969,11 @@ def execute(ident,resume_token=None):
         client=Postiz(s["postiz_instance"])
         if not any(x.get("id")==s["channel"] and x.get("identifier")=="youtube" and not x.get("disabled") for x in client.integrations()):
             raise ValueError("Chaîne YouTube indisponible sur cette instance Postiz.")
+        if s["publication"]=="automatic" and s["format"]!="derived":
+            from .publication import snapshot
+            try: update(ident,media_manifest=snapshot(p["id"],artifact.name))
+            except (OSError,ValueError):
+                log.warning("Autopilot %s: nettoyage non éligible",ident)
         update(ident,state="uploading")
         media=client.upload(artifact)
         cover=client.upload(thumb) if not short else None
@@ -993,6 +999,8 @@ def main():
             if time.monotonic()-last_metrics>300:
                 last_metrics=time.monotonic()
                 collect_metrics()
+                from .publication import check_publications
+                check_publications()
         except Exception: log.exception("Autopilot scheduler")
         time.sleep(20)
 
