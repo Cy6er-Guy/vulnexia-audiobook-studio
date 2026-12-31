@@ -11,7 +11,7 @@ HASHES = {
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
 VOICE = "ff_siwis"
-VERSION = "kokoro-fr-v1"
+VERSION = "kokoro-fr-v2"
 
 def resource_identity():
     folder = Path(os.getenv("KOKORO_MODELS_DIR", str(config.MODELS / "audio/kokoro")))
@@ -35,6 +35,30 @@ def verify_resources(identity):
             if hashlib.file_digest(f, "sha256").hexdigest() != digest:
                 raise ValueError("Kokoro : empreinte invalide : " + Path(filename).name)
 
+class _SpeedCompatibleSession:
+    """Adapt only the speed input to the verified graph's declared dtype.
+
+    kokoro-onnx 0.4.9 can submit int32 speed to a float32 v1.0 graph.
+    Other inputs and errors remain untouched.
+    """
+    def __init__(self, session):
+        self._session = session
+        self._float_speed = any(
+            x.name == "speed" and x.type == "tensor(float)"
+            for x in session.get_inputs()
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def run(self, output_names, input_feed, *args, **kwargs):
+        if self._float_speed and "speed" in input_feed:
+            import numpy as np
+            speed = np.asarray(input_feed["speed"])
+            if speed.dtype == np.int32:
+                input_feed = dict(input_feed, speed=speed.astype(np.float32))
+        return self._session.run(output_names, input_feed, *args, **kwargs)
+
 @lru_cache(maxsize=1)
 def engine(identity):
     verify_resources(identity)
@@ -49,7 +73,7 @@ def engine(identity):
     options.inter_op_num_threads = 1
     session = ort.InferenceSession(identity[0][0], sess_options=options,
                                    providers=["CPUExecutionProvider"])
-    return Kokoro.from_session(session, identity[1][0])
+    return Kokoro.from_session(_SpeedCompatibleSession(session), identity[1][0])
 
 class KokoroFrench:
     def check(self, language):

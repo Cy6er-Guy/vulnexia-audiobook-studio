@@ -58,6 +58,25 @@ class KokoroTests(unittest.TestCase):
                 tts.make_audio(self.scene,"fr",self.folder)
         self.assertFalse(list(self.folder.glob("*.wav")))
 
+    def test_speed_dtype_matches_float_graph_only(self):
+        session=Mock()
+        from types import SimpleNamespace
+        session.get_inputs.return_value=[SimpleNamespace(name="speed",type="tensor(float)")]
+        feed={"speed":np.array([1],dtype=np.int32),"tokens":np.array([[1]],dtype=np.int64)}
+        wrapper=k._SpeedCompatibleSession(session)
+        wrapper.run(None,feed)
+        passed=session.run.call_args.args[1]
+        self.assertEqual(passed["speed"].dtype,np.float32)
+        self.assertEqual(passed["speed"].item(),1.)
+        self.assertIs(passed["tokens"],feed["tokens"])
+        self.assertEqual(feed["speed"].dtype,np.int32)
+        session.get_inputs.return_value=[SimpleNamespace(name="speed",type="tensor(int32)")]
+        k._SpeedCompatibleSession(session).run(None,feed)
+        self.assertIs(session.run.call_args.args[1],feed)
+        session.run.side_effect=RuntimeError("inference failed")
+        with self.assertRaisesRegex(RuntimeError,"inference failed"):
+            wrapper.run(None,feed)
+
     def test_native_pitch(self):
         filt,pause=k.natural_filter("heureux",1,1.3,"Bonjour",0)
         self.assertIn("atempo=1.10000",filt)
