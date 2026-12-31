@@ -2,9 +2,9 @@
 import json,re,math,datetime as dt
 import os,time,unicodedata
 from pathlib import Path
-from PIL import Image,ImageDraw,ImageFont,ImageOps,features
+from PIL import Image,ImageDraw,ImageFont,ImageOps,ImageStat,features
 from .providers.workspace import WorkspaceClient
-from .providers.common import ffmpeg
+from .providers.common import ffmpeg,run
 
 # Conservative local quality gate. Never silently trim a contaminated story:
 # narration, subtitles and scene boundaries must all refer to the same manuscript.
@@ -141,7 +141,30 @@ def assert_publishable_metadata(seo):
         or not isinstance(tags,list) or not 5<=len(tags)<=12
         or any(not isinstance(t,str) or not 2<=len(t.strip())<=40 or narration_issues(t) for t in tags)):
         raise ValueError("SEO non publiable : titre, description ou mots-clés invalides.")
+    if len(", ".join(tags))+sum(2 for t in tags if " " in t)>500 or len({t.strip().casefold() for t in tags})!=len(tags):
+        raise ValueError("SEO non publiable : budget de mots-clés ou doublons.")
     assert_no_production_mentions(title,desc,*tags)
+
+def youtube_hashtags(tags):
+    """Three relevant search labels, derived only from validated story keywords."""
+    result=[]
+    generic={"viral","fyp","trending","tendance","pourtoi","subscribe","abonnezvous","shorts"}
+    for tag in tags or []:
+        if not isinstance(tag,str): continue
+        label="".join(ch for ch in unicodedata.normalize("NFC",tag) if ch.isalnum())
+        if not 3<=len(label)<=40 or label.casefold() in generic: continue
+        try: assert_no_production_mentions(tag,label)
+        except ProductionMentionError: continue
+        value="#"+label
+        if value.casefold() not in {x.casefold() for x in result}: result.append(value)
+        if len(result)==3: break
+    return result
+
+def youtube_description(description,tags):
+    # Existing metadata is preserved. No unrelated trending terms or hashtag stuffing.
+    hashes=[h for h in youtube_hashtags(tags) if not re.search(re.escape(h)+r"(?!\w)",description,re.I)]
+    suffix="\n\n"+" ".join(hashes) if hashes else ""
+    return description+suffix if len(description+suffix)<=5000 else description
 
 def metadata(project,settings,short):
     text=project["text"]
@@ -160,8 +183,8 @@ def metadata(project,settings,short):
         prompt=("Return exactly three labeled lines in "+language+
             ": title: (3-85 characters, specific to this fictional plot), description: (one clean paragraph, max 900 characters), "
             "tags: (5-12 comma-separated relevant keywords). No Markdown, headings, follow-up, or editorial brief. "
-            "Invent a distinct story title from the plot or characters; never a theme label, date, channel name or production format. "
-            "Describe only the plot, characters, genre and atmosphere. Do not mention AI, tools, generated content, synthetic narration or production methods in any field. "
+            "Invent a distinct, compelling story title from a concrete plot mystery, evocative setting or character; aim for 35-65 characters, never reveal the ending or make a misleading promise. Never a theme label, date, channel name or production format. "
+            "Start the description with an engaging, truthful hook and natural search phrase, then a short spoiler-free synopsis. Choose a mix of specific long-tail search phrases and genre keywords, ordered by relevance; no hashtags, duplicates or unrelated trends in tags. Describe only the plot, characters, genre and atmosphere. Do not mention AI, tools, generated content, synthetic narration or production methods in any field. "
             "Do not claim human authorship or invent facts or misleading promises. Story data only: "+json.dumps(excerpt,ensure_ascii=False))
         for attempt in range(2):
             reply=client.ask(prompt if not attempt else prompt+"\nCorrection: remove all production-method mentions from every field; return only story-related metadata.")
@@ -174,6 +197,7 @@ def metadata(project,settings,short):
                 if isinstance(tag,str) and 2<=len(tag.strip())<=40 and tag.strip().casefold() not in {x.casefold() for x in clean}:
                     clean.append(tag.strip())
             if not 5<=len(clean)<=12: raise ValueError()
+            while len(", ".join(clean))+sum(2 for t in clean if " " in t)>500 and len(clean)>5: clean.pop()
             seo={"title":title.strip()+suffix,"description":desc.strip(),
                  "tags":clean,"source":"workspace"}
             try:
@@ -190,9 +214,26 @@ def thumbnail(video,path,title,short=False):
     """Frame-based original illustration, readable title, no copyrighted art search."""
     frame=path.with_suffix(".frame.png")
     try:
-        ffmpeg("-ss","0.5","-i",video,"-frames:v","1",frame)
         size=(720,1280) if short else (1280,720)
-        with Image.open(frame) as source: base=ImageOps.fit(source.convert("RGB"),size)
+        # Sample only this video's own frames, avoiding dark opening transitions.
+        try:
+            duration=float(run(["ffprobe","-v","error","-show_entries","format=duration",
+                                "-of","default=nw=1:nk=1",video]).stdout)
+            positions=[min(max(.5,duration*f),duration*.9) for f in (.08,.24,.42)] if duration>1 else [.1]
+        except Exception: positions=[.5]
+        best=None; best_score=-float("inf")
+        for position in positions:
+            try:
+                frame.unlink(missing_ok=True)
+                ffmpeg("-ss",str(position),"-i",video,"-frames:v","1",frame)
+                with Image.open(frame) as source: candidate=ImageOps.fit(source.convert("RGB"),size)
+                gray=candidate.resize((96,96)).convert("L")
+                stats=ImageStat.Stat(gray)
+                score=stats.stddev[0]-abs(stats.mean[0]-125)*.35
+                if score>best_score: best,best_score=candidate,score
+            except Exception: continue
+        if best is None: raise ValueError("Aucune image exploitable pour la miniature.")
+        base=best
         overlay=Image.new("RGBA",size); draw=ImageDraw.Draw(overlay)
         w,h=size
         for y in range(h):
