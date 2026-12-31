@@ -1,0 +1,54 @@
+name: Creative real voice preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev-final]
+    paths:
+      - ".github/workflows/creative-real-voice.yml"
+      - "app/providers/kokoro_voice.py"
+      - "app/providers/tts.py"
+      - "app/providers/video.py"
+      - "scripts/creative_acceptance.py"
+      - "scripts/benchmark_creative.py"
+permissions:
+  contents: read
+jobs:
+  real-french-voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MODELS_DIR: ${{ runner.temp }}/creative-models
+      KOKORO_MODELS_DIR: ${{ runner.temp }}/creative-models/audio/kokoro
+      CPU_THREADS: "2"
+      COMMAND_TIMEOUT: "900"
+      JOB_TIMEOUT: "1800"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng libespeak-ng1 fonts-dejavu-core
+          python -m pip install -r requirements.txt kokoro-onnx==0.4.9
+      - name: Provision official models and verify Kokoro hashes
+        run: |
+          mkdir -p "$KOKORO_MODELS_DIR"
+          base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1
+          curl --fail --location --retry 3 --max-time 300 "$base/kokoro-v1.0.onnx" -o "$KOKORO_MODELS_DIR/kokoro-v1.0.onnx"
+          curl --fail --location --retry 3 --max-time 180 "$base/voices-v1.0.bin" -o "$KOKORO_MODELS_DIR/voices-v1.0.bin"
+          python -c 'from app.providers.kokoro_voice import KokoroFrench; KokoroFrench().check("fr")'
+          python -m piper_tts.download_voices --data-dir "$MODELS_DIR" fr_FR-siwis-medium
+      - name: Real audio comparison
+        run: python -m scripts.benchmark_creative voice --output creative-results/voices --kokoro-models "$KOKORO_MODELS_DIR"
+      - name: Real Kokoro and FFmpeg portrait and landscape smoke
+        run: python -m scripts.creative_acceptance --tts kokoro --images procedural --output creative-results/video
+      - name: Save review samples (no publication)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: creative-french-review
+          path: creative-results/
+          if-no-files-found: warn
+          retention-days: 7

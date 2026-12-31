@@ -170,3 +170,72 @@ il faut également conserver une marge disque et tenir compte des médias
 en attente de confirmation de publication. Les valeurs 4/10 et 2/10
 calculent 98 et 84 créneaux/semaine, soit 182 au total, pas une garantie
 de pouvoir les produire. Aucun changement de production automatique.
+
+## Incrément 3 — recette locale de bout en bout et budget
+
+La CI « Creative real voice preview » compare les **vrais** moteurs Piper et
+Kokoro sur le texte français d'essai, avec les poids Kokoro vérifiés. Elle
+rend également deux courtes vidéos originales 16:9 et 9:16 en utilisant Kokoro,
+les illustrations procédurales et FFmpeg. Les WAV, MP4 et rapports sont
+disponibles comme artefact GitHub Actions pendant sept jours lorsque la
+génération réussit. Le workflow n'a pas de secrets Postiz, ne traite aucun
+contenu de la production et ne publie rien. Ce test n'exécute pas Stable
+Diffusion et ne certifie pas la capacité du serveur réel.
+
+### Reproduire sur une machine de recette sans toucher aux services
+
+Dans une copie **séparée** de dev-final, préparer dans un répertoire dédié
+les modèles officiels et le binaire SD vérifié (voir incrément 1). Ne pas
+monter un volume de production ni passer le fichier .env du serveur.
+
+```bash
+# Exécuter uniquement sur un hôte ou une fenêtre de recette autorisés.
+# Dossier des modèles de test : audio/kokoro/{kokoro-v1.0.onnx,voices-v1.0.bin},
+# visual/{sd-cli,v1-5-pruned-emaonly.safetensors}, et Piper FR .onnx/.onnx.json.
+MODELS_RECIPE=/chemin/absolu/modeles-recette
+OUTPUT_RECIPE=$(mktemp -d)
+# Le conteneur utilise UID/GID 10001 ; prévoir les droits sur ces dossiers dédiés.
+sudo chown 10001:10001 "$OUTPUT_RECIPE"
+test -n "$SD_CLI_SHA256" # empreinte vérifiée depuis la compilation de confiance
+docker build --target worker --build-arg INSTALL_KOKORO=1 \
+  --build-arg INSTALL_GOOGLE_AI=0 -t vulnexia-creative-recipe:dev-final .
+docker run --rm --network none --cpus=2 --memory=8g --pids-limit=256 \
+  --mount "type=bind,src=$MODELS_RECIPE,dst=/models,readonly" \
+  --mount "type=bind,src=$OUTPUT_RECIPE,dst=/recipe" \
+  -e SD_CLI_SHA256="$SD_CLI_SHA256" -e CPU_THREADS=2 -e SD_THREADS=2 \
+  vulnexia-creative-recipe:dev-final \
+  python -m scripts.creative_acceptance --tts kokoro \
+    --images stable_diffusion --output /recipe
+```
+
+Le build est explicite et peut utiliser plusieurs Gio de disque ; ne pas le
+lancer sur le serveur actif sans vérifier l'espace et les traitements en
+cours. Les modèles et binaires sont provisionnés manuellement. Aucun fallback
+si une ressource manque ou ne correspond pas à son empreinte. Les deux
+histoires indépendantes de recette contiennent chacune deux scènes ; le
+rapport vérifie format, CFR, décodage, volume, ambiance et SRT. La mesure
+du RSS Python/enfants n'est pas le pic cumulé du conteneur : relever celui-ci
+séparément. Il ne s'agit pas d'une mesure d'un job complet (absence de LLM,
+publication et durée réelle de 5 min).
+
+### Décider de la cadence après mesures
+
+Le calculateur lit uniquement les valeurs données sur la ligne de commande.
+Utiliser les temps de jobs **complets** réellement mesurés (par exemple P95
+sur une série représentative), les volumes par projet incluant médias et
+cache, le pic RAM agrégé et le disque libre après installation des modèles.
+Exemple **hypothétique**, pas résultat de benchmark OVH :
+
+```bash
+python -m scripts.capacity_creative --long-minutes 45 --short-minutes 20 \
+  --long-gib .1 --short-gib .03 --free-gib 30 --days 8 \
+  --reserve-gib 8 --peak-extra-gib 2 \
+  --transient-ram-gib 6 --ram-budget-gib 10
+```
+
+Le calcul inclut 6 longs + 20 Shorts, 20 % de marge temporelle, au moins
+8 jours de rétention et une réserve disque. Garder une marge supplémentaire
+si le nettoyage ne libère que les MP4 et non les autres caches.
+Le code de sortie est 2 en cas de capacité insuffisante **ou RAM inconnue**.
+Même un résultat favorable laisse `activation_authorized=false` :
+aucune modification de campagne, aucun appel Postiz ou YouTube.
