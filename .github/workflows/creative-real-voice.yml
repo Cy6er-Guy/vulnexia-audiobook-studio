@@ -17,8 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      MODELS_DIR: ${{ runner.temp }}/creative-models
-      KOKORO_MODELS_DIR: ${{ runner.temp }}/creative-models/audio/kokoro
       CPU_THREADS: "2"
       COMMAND_TIMEOUT: "900"
       JOB_TIMEOUT: "1800"
@@ -27,6 +25,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Set isolated model directory
+        run: |
+          echo "MODELS_DIR=$RUNNER_TEMP/creative-models" >> "$GITHUB_ENV"
+          echo "KOKORO_MODELS_DIR=$RUNNER_TEMP/creative-models/audio/kokoro" >> "$GITHUB_ENV"
       - name: Install CPU dependencies
         run: |
           sudo apt-get update
