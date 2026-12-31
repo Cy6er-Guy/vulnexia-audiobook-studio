@@ -1,6 +1,6 @@
 const $=s=>document.querySelector(s), form=$('#settings'), notice=$('#notice'), runs=$('#runs'), selector=$('#campaign');
 let selected='default', dirty=false, busy=false, frame=0;
-const statuses={queued:'En file',generating:'Scénario',rendering:'Rendu',validating:'Validation',uploading:'Transfert',publishing:'Programmation',validated:'Validée',scheduled:'Programmée',draft:'Brouillon',review:'À vérifier',failed:'Échec',uncertain:'Envoi incertain',dismissed:'Incident clôturé'};
+const statuses={queued:'En file',generating:'Scénario',rendering:'Rendu',validating:'Validation',uploading:'Transfert',publishing:'Programmation',validated:'Validée',scheduled:'Programmée',published:'Publiée · confirmée',draft:'Brouillon',review:'À vérifier',failed:'Échec',uncertain:'Envoi incertain',dismissed:'Incident clôturé'};
 const kinds={long:'Vidéo classique',short:'Short',derived:'Short extrait'};
 const number=n=>n===null||n===undefined?'—':Number(n).toLocaleString('fr-FR');
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
@@ -40,7 +40,7 @@ function render(d){
    const row=node('article',undefined,'run'+(r.thumbnail?'':' no-image'));
    if(r.thumbnail){const img=node('img');img.src='/api/autopilot/'+r.id+'/thumbnail';img.alt='Miniature générée';img.loading='lazy';row.append(img);}
    const info=node('div'), head=node('div',undefined,'run-head');
-   head.append(node('strong',r.seo?.title||kinds[r.kind]||r.kind),node('span',(r.quarantined?'Incident isolé':r.state==='review'&&r.resume_after?'Reprise automatique prévue':statuses[r.state]||r.state),'pill '+(['review','failed','uncertain'].includes(r.state)?'warn':['validated','scheduled','draft'].includes(r.state)?'good':'')));
+   head.append(node('strong',r.seo?.title||kinds[r.kind]||r.kind),node('span',(r.quarantined?'Incident isolé':r.publication_proof?'Publiée · confirmée':r.state==='review'&&r.resume_after?'Reprise automatique prévue':statuses[r.state]||r.state),'pill '+(['review','failed','uncertain'].includes(r.state)?'warn':['validated','scheduled','draft'].includes(r.state)?'good':'')));
    info.append(head,node('p',new Date(r.date).toLocaleString('fr-FR')+' · '+(kinds[r.kind]||r.kind)+(r.preview?' · Test local':'')+(r.delivery_job?' · Transfert manuel':'')));
    if(r.error)info.append(node('p',r.error));
    if(r.quarantined)info.append(node('p','Créneau conservé, aucune publication. Les prochains créneaux peuvent continuer. '+(r.quarantine_reason||'')));
@@ -53,9 +53,13 @@ function render(d){
    if(r.report)info.append(node('p',Math.round(r.report.duration)+' s · '+r.report.width+'×'+r.report.height+' · '+r.report.lufs+' LUFS'));
    if(r.metrics)info.append(node('p',number(r.metrics.views)+' vues · '+number(r.metrics.likes)+' likes · '+number(r.metrics.comments)+' commentaires'));
    if(r.post_id)info.append(node('p','Postiz : '+r.post_id));
+   if(r.publication_proof)info.append(node('p','YouTube : publication vérifiée'));
+   if(r.local_media_removed)info.append(node('p','Vidéos locales supprimées · '+number(Math.round((r.cleanup_bytes||0)/1048576))+' Mio libérés'));
+   if(r.cleanup_status==='api_key_required')info.append(node('p','Nettoyage en attente : clé YouTube Data API requise.'));
+   if(r.cleanup_status==='legacy_preserved')info.append(node('p','Ancien rendu conservé : empreinte avant transfert indisponible.'));
    if(r.seo&&r.seo.source!=='workspace')info.append(node('p','SEO Workspace non validé ou ancien : aperçu local uniquement, publication bloquée.'));
    if(r.seo){const details=node('details');details.append(node('summary','Titre, description et mots-clés'),node('p',r.seo.description),node('p',(r.seo.tags||[]).join(' · ')));info.append(details);}
-   const actions=node('div',undefined,'actions');if(r.project)actions.append(link('Ouvrir le projet','/?project='+encodeURIComponent(r.project)));if(r.artifact)actions.append(link('Vidéo','/api/autopilot/'+r.id+'/video'));if(r.thumbnail)actions.append(link('Miniature','/api/autopilot/'+r.id+'/thumbnail'));
+   const actions=node('div',undefined,'actions');if(r.project)actions.append(link('Ouvrir le projet','/?project='+encodeURIComponent(r.project)));if(r.publication_proof?.video_id&&/^[A-Za-z0-9_-]{11}$/.test(r.publication_proof.video_id))actions.append(link('Voir sur YouTube','https://www.youtube.com/watch?v='+r.publication_proof.video_id));if(r.artifact&&!r.local_media_removed)actions.append(link('Vidéo','/api/autopilot/'+r.id+'/video'));if(r.thumbnail)actions.append(link('Miniature','/api/autopilot/'+r.id+'/thumbnail'));
    if(['review','failed','dismissed'].includes(r.state)&&r.project&&!r.artifact&&!r.post_id&&r.annotation_report?.provider==='workspace'&&r.annotation_report.validated<=r.annotation_report.total){
      const complete=r.annotation_report.validated===r.annotation_report.total;const b=node('button',complete?'Reprendre la production':'Reprendre les annotations IA');b.type='button';
      b.onclick=async()=>{if(dirty){show('Enregistrez d’abord les modifications.',true);return;}if(!confirm(complete?'Reprendre le rendu local, avec réécriture du manuscrit si sa durée est incorrecte ? Aucun envoi à Postiz.':'Reprendre les annotations manquantes et rendre la vidéo localement ? Aucun envoi à Postiz.'))return;b.disabled=true;try{await api('/'+r.id+'/resume',{method:'POST'});show('Reprise réservée : les essais précédents restent conservés.',true);await refresh();}catch(e){show(e.message,true);b.disabled=false;}};actions.append(b);
