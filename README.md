@@ -1168,3 +1168,69 @@ les sources. Les services Postiz et les volumes restent intacts. Le script
 redémarre le planificateur s'il tournait avant l'opération ; sinon le démarrer
 explicitement avec `docker compose start autopilot`. Ne pas modifier les fichiers
 sources pendant le rendu d'un cycle.
+
+### Découverte YouTube et espace disque (deux instances Postiz)
+
+La viralité n'est jamais garantie. Le pipeline améliore la découverte organique :
+accroche narrative dès les deux premières phrases (sans interrompre le récit),
+titre spécifique et attractif sans fausse promesse, synopsis sans révéler la fin,
+5 à 12 mots-clés distincts et budget total de 500 caractères conforme à YouTube.
+Postiz ajoute au maximum trois hashtags directement dérivés des mots-clés
+validés, à la fin de la description ; aucun hashtag générique de viralité ni
+tendance hors sujet. Le champ SEO reste sans mention de la méthode de création ;
+le signalement de contenu synthétique propre à YouTube reste inchangé.
+La miniature choisit la meilleure lisibilité parmi trois images du propre rendu
+(contraste/luminosité), sans recourir à des images externes. Le suivi des vues,
+likes et commentaires et la recommandation de format comparative restent
+indépendants pour les deux chaînes ; aucun achat de vues ou faux engagement.
+
+Références : [titres, descriptions et tags](https://support.google.com/youtube/answer/146402),
+[hashtags](https://support.google.com/youtube/answer/6390658),
+[optimisation de découverte](https://support.google.com/youtube/answer/141805).
+
+#### Confirmation et nettoyage automatiques
+
+La programmation n'est pas une publication. Le planificateur contrôle
+périodiquement les posts de l'instance Postiz d'origine à partir de leur ID et
+date prévue. Il exige un statut `PUBLISHED`, la bonne intégration YouTube,
+absence d'erreur, une URL vidéo YouTube valide, puis consulte indépendamment
+l'API officielle YouTube Data v3 : vidéo exacte, titre identique, traitement
+`processed`, visibilité publique/non répertoriée conforme. En cas d'absence
+de données, authentification impossible, quota, erreur ou résultat contradictoire,
+il ne supprime rien. Deux contrôles positifs espacés d'au moins 15 minutes et
+un délai d'au moins 24h après la publication sont exigés. L'interface affiche
+la confirmation, le lien YouTube et le nombre de Mio libérés.
+
+Le nettoyage concerne les nouveaux rendus autonomes pour lesquels le studio a
+enregistré avant le transfert la liste et les empreintes des fichiers MP4
+(taille, mtime nanoseconde, inode, périphérique). Il supprime uniquement les
+MP4 générés correspondants dans `/data/projects/<id>/output/` (vidéo finale
+et clips intermédiaires). Le projet ne doit pas être en cours de traitement,
+les fichiers ne doivent pas avoir changé, ni être des liens symboliques.
+Les manuscrits, métadonnées, miniatures, sous-titres, statistiques et preuves
+de publication sont conservés. Les anciens rendus sans manifeste, brouillons,
+vidéos privées, aperçus locaux, projets partagés avec des Shorts dérivés,
+sauvegardes et copies dans les volumes Postiz ne sont pas supprimés. Les caches
+audio/images ne sont pas concernés. Aucun appel de suppression à YouTube/Postiz.
+
+1. Activer YouTube Data API v3 dans Google Cloud et créer une **clé API** (pas
+   le Client ID ni le secret OAuth). Limiter sa portée à YouTube Data API v3,
+   avec restriction IP serveur si applicable. La clé permet de vérifier les
+   vidéos publiques des deux chaînes ; une deuxième clé est facultative.
+2. Sur le serveur, configurer la clé sans l'afficher :
+   `python3 scripts/configure_youtube_cleanup.py`. Le script préserve .env,
+   sauvegarde ses anciennes valeurs en mode 600 et recrée uniquement autopilot.
+   Utiliser `PUBLISHED_VIDEO_CLEANUP=0` pour observer les preuves sans supprimer.
+3. Vérifier `docker compose logs --since=30m autopilot` et dans le GUI
+   « Publiée · confirmée ». Après le délai de sécurité, « Vidéos locales
+   supprimées ». Une clé absente affiche le statut correspondant et interdit
+   la suppression.
+
+Mise à jour d'une installation déjà sur le correctif continu (154a36e) :
+extraire l'archive de la nouvelle version séparément puis exécuter depuis
+l'archive `python3 scripts/activate_youtube_lifecycle.py /chemin/studio`.
+L'installateur attend les jobs actifs, préserve les volumes, .env et les deux
+Postiz. Tester la première publication réelle et la suppression d'un rendu
+de test sur le serveur avant de considérer la recette en production terminée.
+Documentation API : [Postiz list posts](https://docs.postiz.com/public-api/posts/list)
+et [YouTube video status](https://developers.google.com/youtube/data/reference/rest/v3/videos).
