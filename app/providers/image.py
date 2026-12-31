@@ -9,6 +9,7 @@ import shlex
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from .common import key, run
 from .. import config
+from .neural_image import StableDiffusion, neural_key, settings as neural_settings, verified_resources, validate_png
 
 PALETTES={
  "neutre":("#172c40","#7badae","#e8bb7d"),"heureux":("#24465a","#ecb76c","#fff1ac"),
@@ -78,17 +79,33 @@ class CommandImage(ImageProvider):
         with Image.open(output) as im: im.verify()
 
 def image_key(scene):
+    if os.getenv("IMAGE_PROVIDER","procedural")=="stable_diffusion":
+        return neural_key(scene)
     return key("image-v2",os.getenv("IMAGE_PROVIDER","procedural"),os.getenv("IMAGE_CACHE_VERSION","1"),scene["id"],scene["emotion"],scene["visual_prompt"],scene.get("image_revision",""))
 
 def make_image(scene,folder):
     folder.mkdir(parents=True,exist_ok=True)
     tag=image_key(scene); out=folder/f"{tag}.png"
-    if out.exists(): return out
-    tmp=folder/f"{tag}.tmp.png"
-    provider={"procedural":Procedural,"assets":Assets,"command":CommandImage}[os.getenv("IMAGE_PROVIDER","procedural")]()
+    neural=os.getenv("IMAGE_PROVIDER","procedural")=="stable_diffusion"
+    if neural:
+        params=neural_settings(scene)
+        verified_resources(params)
+        if out.exists():
+            try:
+                validate_png(out,params[7],params[8])
+                return out
+            except (OSError,ValueError):
+                pass
+    elif out.exists(): return out
+    import tempfile
+    fd,name=tempfile.mkstemp(prefix=tag+"-",suffix=".tmp.png",dir=folder)
+    os.close(fd)
+    tmp=Path(name)
     try:
+        provider={"procedural":Procedural,"assets":Assets,"command":CommandImage,"stable_diffusion":StableDiffusion}[os.getenv("IMAGE_PROVIDER","procedural")]()
         provider.generate(scene,tmp)
         with Image.open(tmp) as im: im.verify()
         os.replace(tmp,out)
     finally: tmp.unlink(missing_ok=True)
     return out
+
